@@ -78,8 +78,11 @@ class MeshFeed(
     /** MECP markers sent to WearTAK, so one gone from the picture can be taken off its map. */
     private val mecpOnMap = HashSet<String>()
 
-    /** Emergency alerts raised in WearTAK, by the alert's uid, so each is raised once and can be cancelled. */
-    private val alerts = HashMap<String, MeshPicture.MecpPlace>()
+    /**
+     * Emergency alerts raised in WearTAK, by the alert's uid, so each is raised once and can be
+     * cancelled. In the order raised, so a sender's latest is the last of theirs.
+     */
+    private val alerts = LinkedHashMap<String, MeshPicture.MecpPlace>()
 
     @Synchronized
     fun setCallsign(value: String) {
@@ -200,9 +203,14 @@ class MeshFeed(
                 picture.endBeacon(sender, where, message, now.epochSecond)?.let { sendMecpMarker(it.uid) }
                 for ((uid, place) in alerts.entries.toList()) if (place.sender == sender) cancelAlert(uid)
             } else {
-                picture.forgetLatestMecp(sender)?.let { place ->
+                val place = picture.forgetLatestMecp(sender)
+                if (place != null) {
                     cancelAlert(alertUid(place))
                     removeGoneMecpMarkers()
+                } else {
+                    // The picture forgot its markers (the link reset) but the alert is still up:
+                    // "disregard my last message" cancels the sender's latest alert.
+                    alerts.entries.lastOrNull { it.value.sender == sender }?.let { cancelAlert(it.key) }
                 }
             }
             return

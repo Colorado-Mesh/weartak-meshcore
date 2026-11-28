@@ -248,4 +248,21 @@ class MeshFeedTest {
         assertTrue(sent.any { it.senderUid.startsWith("MECP-") })
         assertEquals(MeshFeed.MAX_MARKERS, sent.count { !it.senderUid.startsWith("MECP-") })
     }
+
+    @Test
+    fun disregardStillCancelsTheAlertAfterTheLinkResets() {
+        val mecp = mecpFeed(alarm = true)
+        val alice = key(7).take(12)
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/M01 48.6520,20.1305", now.epochSecond))
+        val alertUid = sent.single { it.xml.contains("type=\"b-a-o-tbl\"") }.xml.let { Regex("uid=\"([^\"]+)\"").find(it)!!.groupValues[1] }
+        // The link drops and comes back: the picture is read again, without the MECP marker.
+        mecp.reset()
+        mecp.onSelf(self())
+        mecp.onContact(node(7, "Alice", 39.9, -105.1, type = Contact.TYPE_COMPANION))
+        mecp.onReady()
+        sent.clear()
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/D04", now.epochSecond + 60))
+        val cancel = sent.single { it.xml.contains("type=\"b-a-o-can\"") }
+        assertTrue(cancel.xml.contains("uid=\"$alertUid\""))
+    }
 }
