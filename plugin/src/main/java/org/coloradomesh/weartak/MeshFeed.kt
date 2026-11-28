@@ -287,7 +287,8 @@ class MeshFeed(
 
         val MAX_AGE: Duration = Duration.ofHours(24)
         const val MAX_MARKERS = 50
-        val MARKER_STALE: Duration = Duration.ofMinutes(30)
+        /** Long enough that a refresh delayed by Doze doesn't let markers expire in WearTAK. */
+        val MARKER_STALE: Duration = Duration.ofMinutes(60)
         val REFRESH: Duration = Duration.ofMinutes(15)
 
         /** Messages kept while waiting for the user's callsign. */

@@ -51,6 +51,11 @@
             </intent-filter>
         </activity>
 
+        <!-- The marker refresh alarm (MarkerRefresh). -->
+        <receiver
+            android:name=".MarkerRefresh$Receiver"
+            android:exported="false" />
+
         <!-- The radio link's retry alarm (RadioLink). -->
         <receiver
             android:name=".RadioLink$RetryReceiver"

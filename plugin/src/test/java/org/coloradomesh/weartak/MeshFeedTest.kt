@@ -80,7 +80,7 @@ class MeshFeedTest {
     fun markersStayLongerThanTheRefresh() {
         startUp(node(1, "Ridge", 40.0, -105.2))
         feed.onReady()
-        assertTrue(sent.single().xml.contains("stale=\"2026-11-20T18:30:00Z\""))
+        assertTrue(sent.single().xml.contains("stale=\"2026-11-20T19:00:00Z\""))
         assertTrue(MeshFeed.MARKER_STALE > MeshFeed.REFRESH)
     }
 

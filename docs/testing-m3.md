@@ -27,7 +27,7 @@ adb -s <watch> logcat -s MeshCorePlugin CEP-PluginManager CEP-PluginConnection C
 3. **A channel message.** Have someone send on Public (or send one from another radio). A conversation called **#Public** appears in WearTAK's chat, with the line as the mesh shows it (`Name: text`). Messages on other channels get their own conversations (`#emergency`, and so on).
 4. **A direct message.** Send the radio a DM from another companion. A conversation named after that node appears. If the node has a position, it's the same contact as its marker.
 5. **Messages waiting on the radio.** Send a DM while the plugin is off, then turn the plugin on. The DM arrives in WearTAK after start-up.
-6. **Markers stay.** Leave it for more than 30 minutes. The markers stay on the map: the plugin sends them again every 15 minutes, and they'd go stale after 30.
+6. **Markers stay.** Leave it for more than an hour, screen off. The markers stay on the map: the plugin sends them again every 15 minutes, timed by an alarm that also fires while the watch dozes, and the log shows `refreshing markers` each time. They'd go stale after 60 minutes, and WearTAK removes an item 5 minutes after it goes stale.
 
 Send the log either way. Lines like `WearTAK refused … code N` or `new transport session` are the interesting ones.
 
