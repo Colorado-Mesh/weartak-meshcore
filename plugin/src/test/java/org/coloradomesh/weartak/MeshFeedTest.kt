@@ -137,7 +137,7 @@ class MeshFeedTest {
         sent.clear()
         feed.setCallsign("BUD")
         val chat = sent.single()
-        assertTrue(chat.chat)
+        assertTrue(chat.keep)
         assertTrue(chat.xml.contains(">Alice: hello</remarks>"))
     }
 
@@ -145,7 +145,7 @@ class MeshFeedTest {
     fun markersAreNotChat() {
         startUp(node(1, "Ridge", 40.0, -105.2))
         feed.onReady()
-        assertTrue(sent.none { it.chat })
+        assertTrue(sent.none { it.keep })
     }
 
     @Test
@@ -158,5 +158,94 @@ class MeshFeedTest {
         waiting.setCallsign("BUD")
         assertEquals(MeshFeed.MAX_HELD, sent.size)
         assertTrue(sent.first().xml.contains(">n: 2</remarks>"))
+    }
+
+    // --- MECP --------------------------------------------------------------------------------
+
+    private fun mecpFeed(alarm: Boolean): MeshFeed {
+        val logs = ArrayList<String>()
+        return MeshFeed(send = { sent.add(it) }, clock = { now }, log = { logs.add(it) }).also {
+            it.alarm = alarm
+            it.onSelf(self())
+            it.onContact(node(7, "Alice", 39.9, -105.1, type = Contact.TYPE_COMPANION))
+            it.onChannels(listOf(Channel(0, "Public", Channel.Kind.PUBLIC), Channel(1, "#emergency", Channel.Kind.HASHTAG)))
+            it.setCallsign("BUD")
+            it.onReady()
+            sent.clear()
+        }
+    }
+
+    @Test
+    fun aMaydayIsShownDecodedAndPutOnTheMap() {
+        val mecp = mecpFeed(alarm = false)
+        mecp.onChannelMessage(ChannelMessage(1, "Carol: MECP/0/M01 48.6520,20.1305", now.epochSecond))
+        val chat = sent.first { it.keep && it.xml.contains("type=\"b-t-f\"") }
+        assertTrue(chat.xml.contains("Carol: "))
+        assertTrue(chat.xml.contains("MECP/0/M01 48.6520,20.1305</remarks>"))
+        val marker = sent.single { it.senderUid.startsWith("MECP-") }
+        assertTrue(marker.xml.contains("lat=\"48.652000\" lon=\"20.130500\""))
+        // No alarm unless it's switched on.
+        assertTrue(sent.none { it.xml.contains("b-a-o-tbl") })
+    }
+
+    @Test
+    fun withTheAlarmOnAMaydayRaisesWearTaksAlertOnce() {
+        val mecp = mecpFeed(alarm = true)
+        mecp.onChannelMessage(ChannelMessage(1, "Carol: MECP/0/M01 48.6520,20.1305", now.epochSecond))
+        mecp.onChannelMessage(ChannelMessage(1, "Carol: MECP/0/M01 48.6520,20.1305", now.epochSecond + 30))
+        val alerts = sent.filter { it.xml.contains("type=\"b-a-o-tbl\"") }
+        assertEquals(1, alerts.size)
+        assertTrue(alerts.single().keep)
+    }
+
+    @Test
+    fun aDrillOrALesserMessageDoesNotRaiseTheAlert() {
+        val mecp = mecpFeed(alarm = true)
+        mecp.onChannelMessage(ChannelMessage(1, "Carol: MECP/1/M16 P05 39.7392,-104.9903", now.epochSecond))
+        assertTrue(sent.none { it.xml.contains("b-a-o-tbl") })
+        assertTrue(sent.any { it.senderUid.startsWith("MECP-") })
+    }
+
+    @Test
+    fun aBeaconIsEndedOnlyByADirectMessage() {
+        val mecp = mecpFeed(alarm = true)
+        val alice = key(7).take(12)
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/B01 M01 P05 48.65,20.13", now.epochSecond))
+        assertEquals(1, sent.count { it.xml.contains("type=\"b-a-o-tbl\"") })
+        sent.clear()
+        // "I am OK" on a channel, under Alice's name: noted on the marker, not acted on.
+        mecp.onChannelMessage(ChannelMessage(1, "Alice: MECP/0/B03", now.epochSecond + 60))
+        assertTrue(sent.none { it.xml.contains("b-a-o-can") })
+        assertTrue(sent.any { it.senderUid.startsWith("MECP-B-") && it.xml.contains("not acted on") })
+        sent.clear()
+        // From Alice herself, it ends the beacon and cancels the alert.
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/B03", now.epochSecond + 120))
+        val cancel = sent.single { it.xml.contains("type=\"b-a-o-can\"") }
+        assertTrue(cancel.keep)
+    }
+
+    @Test
+    fun disregardTakesTheMarkerOffTheMapAndCancelsItsAlert() {
+        val mecp = mecpFeed(alarm = true)
+        val alice = key(7).take(12)
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/M01 48.6520,20.1305", now.epochSecond))
+        val markerUid = sent.single { it.senderUid.startsWith("MECP-") && !it.xml.contains("b-a-o-tbl") }.senderUid
+        sent.clear()
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/D04", now.epochSecond + 60))
+        assertTrue(sent.any { it.xml.contains("type=\"b-a-o-can\"") })
+        val delete = sent.single { it.xml.contains("type=\"t-x-d-d\"") }
+        assertTrue(delete.keep)
+        assertTrue(delete.xml.contains("uid=\"$markerUid\""))
+    }
+
+    @Test
+    fun mecpMarkersAreAlwaysOnTheMapBesideFiftyNodes() {
+        val mecp = mecpFeed(alarm = false)
+        (1..60).forEach { mecp.onContact(node(100 + it, "N$it", 40.0 + it / 100.0, -105.0, heardSecondsAgo = it.toLong())) }
+        mecp.onChannelMessage(ChannelMessage(1, "Carol: MECP/0/M01 48.6520,20.1305", now.epochSecond))
+        sent.clear()
+        mecp.refreshMarkers()
+        assertTrue(sent.any { it.senderUid.startsWith("MECP-") })
+        assertEquals(MeshFeed.MAX_MARKERS, sent.count { !it.senderUid.startsWith("MECP-") })
     }
 }

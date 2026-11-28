@@ -79,6 +79,7 @@ class MeshCorePluginService : Service() {
         transport = MeshTransport()
         RadioLink.addListener(onLink)
         MeshTraffic.sink = sink
+        MeshTraffic.feed.alarm = Settings.mecpAlarm(this)
         Log.i(TAG, "created, version ${BuildConfig.VERSION_NAME}")
     }
 
@@ -154,7 +155,7 @@ class MeshCorePluginService : Service() {
      */
     private fun handle(item: MeshFeed.Item) {
         if (state != PluginLifecycleState.RUNNING) return
-        if (!item.chat) transport.deliver(item)
+        if (!item.keep) transport.deliver(item)
         drainChats()
     }
 

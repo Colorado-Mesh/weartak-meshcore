@@ -4,6 +4,7 @@ import org.coloradomesh.meshcore.protocol.Channel
 import org.coloradomesh.meshcore.protocol.ChannelMessage
 import org.coloradomesh.meshcore.protocol.Contact
 import org.coloradomesh.meshcore.protocol.DirectMessage
+import org.coloradomesh.meshcore.protocol.Mecp
 import org.coloradomesh.meshcore.protocol.SelfInfo
 import org.coloradomesh.meshcore.tak.ClientIdentity
 import org.coloradomesh.meshcore.tak.CotEvents
@@ -11,6 +12,8 @@ import org.coloradomesh.meshcore.tak.MarkerSpec
 import org.coloradomesh.meshcore.tak.MeshPicture
 import java.time.Duration
 import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 
 /**
  * Turns what the radio reports into CoT for WearTAK (M3): node markers, and channel and direct
@@ -32,6 +35,14 @@ import java.time.Instant
  *   said what that is. The radio deletes a message once it's collected, so waiting messages are
  *   kept through a lost link (up to [MAX_HELD], the oldest dropped through [log]); once sent,
  *   the plugin service queues them until WearTAK takes them ([ChatQueue]).
+ *
+ * MECP (emergency) messages are handled as the bridge handles them, through the same
+ * MeshPicture: shown decoded in the chat, with the code line below; a message with a position
+ * becomes a marker, always on the map and outside [MAX_MARKERS]; a beacon (B01) is one marker per
+ * sender, ended by B03; D04 takes the sender's latest marker off the map. A cancel (B03, D04)
+ * is acted on only from a direct message: a channel shows only a name, which anyone can use, so
+ * a cancel there just adds a note to the marker. With [alarm] on, a real MAYDAY (severity 0, not
+ * a drill) also raises WearTAK's emergency alert, cancelled by the sender's B03 or D04.
  */
 class MeshFeed(
     private val send: (Item) -> Unit,
@@ -39,16 +50,20 @@ class MeshFeed(
     private val log: (String) -> Unit = {},
 ) {
     /**
-     * One CoT event for WearTAK, with the identity the transport reports it under. [chat] for a
-     * message, which must not be lost; a marker is sent again at the next refresh anyway.
+     * One CoT event for WearTAK, with the identity the transport reports it under. [keep] for one
+     * that must not be lost (a message, an emergency alert or its cancel, a marker's removal); a
+     * marker is sent again at the next refresh anyway.
      */
     data class Item(
         val messageId: String,
         val senderUid: String,
         val senderCallsign: String?,
         val xml: String,
-        val chat: Boolean = false,
+        val keep: Boolean = false,
     )
+
+    /** Whether a MAYDAY raises WearTAK's emergency alert. Off by default, as in the bridge. */
+    @Volatile var alarm: Boolean = false
 
     private val picture = MeshPicture(APP_NAME).apply { maxAgeSeconds = MAX_AGE.seconds }
     private var callsign: String? = null
@@ -59,6 +74,12 @@ class MeshFeed(
 
     /** Messages that came before the user's callsign was known, oldest first. */
     private val held = ArrayDeque<Any>()
+
+    /** MECP markers sent to WearTAK, so one gone from the picture can be taken off its map. */
+    private val mecpOnMap = HashSet<String>()
+
+    /** Emergency alerts raised in WearTAK, by the alert's uid, so each is raised once and can be cancelled. */
+    private val alerts = HashMap<String, MeshPicture.MecpPlace>()
 
     @Synchronized
     fun setCallsign(value: String) {
@@ -90,10 +111,27 @@ class MeshFeed(
     }
 
     @Synchronized
-    fun onChannelMessage(message: ChannelMessage) = deliverOrHold(message)
+    fun onChannelMessage(message: ChannelMessage) {
+        val mecp = Mecp.find(message.text)
+        deliverOrHold(if (mecp == null) message else message.copy(text = mecpText(mecp)))
+        if (mecp != null) {
+            // The channel's name; the user's callsign isn't needed for that.
+            val channel = picture.chatLine(message, ClientIdentity(USER_UID, ""))?.senderCallsign ?: "a channel"
+            onMecp(mecp.sender ?: "an unnamed sender", "on $channel", mecp.message, verified = false)
+        }
+    }
 
     @Synchronized
-    fun onDirectMessage(message: DirectMessage) = deliverOrHold(message)
+    fun onDirectMessage(message: DirectMessage) {
+        val mecp = Mecp.find(message.text)
+        deliverOrHold(if (mecp == null) message else message.copy(text = mecpText(mecp)))
+        if (mecp != null) {
+            val contact = picture.contactFor(message)
+            val sender = contact?.let { picture.displayName(it) } ?: message.senderPrefixHex.take(8)
+            // A direct message comes from a known key, so its sender is who it says.
+            onMecp(sender, "in a direct message", mecp.message, verified = contact != null)
+        }
+    }
 
     /** Sends every marker again, before the last ones go stale. Called every [REFRESH]. */
     @Synchronized
@@ -110,24 +148,113 @@ class MeshFeed(
         ready = false
         picture.clear()
         lastAdvert.clear()
+        // MeshPicture forgets its MECP markers too; WearTAK keeps them until they go stale.
+        // Alerts stay listed, so a cancel heard later still reaches them.
+        mecpOnMap.clear()
     }
 
     private fun refreshMarkersLocked() {
         for (marker in visibleMarkers()) sendMarker(marker)
+        removeGoneMecpMarkers()
     }
 
-    /** The markers worth a watch's map: real positions, newest adverts first, at most [MAX_MARKERS]. */
-    private fun visibleMarkers(): List<MarkerSpec> =
-        picture.markers(clock().epochSecond)
-            .filter { it.latitude != 0.0 || it.longitude != 0.0 }
+    /**
+     * The markers worth a watch's map: every MECP marker, then real positions, newest adverts
+     * first, at most [MAX_MARKERS] of those.
+     */
+    private fun visibleMarkers(): List<MarkerSpec> {
+        val all = picture.markers(clock().epochSecond)
+        val mecp = all.filter { it.uid.startsWith(MECP_PREFIX) }
+        val nodes = all
             .filterNot { it.uid.startsWith(MECP_PREFIX) }
+            .filter { it.latitude != 0.0 || it.longitude != 0.0 }
             .sortedByDescending { lastAdvert[it.uid] ?: 0L }
             .take(MAX_MARKERS)
+        return mecp + nodes
+    }
 
     private fun sendMarker(marker: MarkerSpec) {
         val now = clock()
-        val xml = CotEvents.marker(marker.copy(staleAfter = MARKER_STALE), now)
+        // An MECP marker already lasts as long as its message does; a node's is refreshed.
+        val mecp = marker.uid.startsWith(MECP_PREFIX)
+        val xml = CotEvents.marker(if (mecp) marker else marker.copy(staleAfter = MARKER_STALE), now)
         send(Item("${marker.uid}.${now.toEpochMilli()}", marker.uid, marker.callsign, xml))
+        if (mecp) mecpOnMap.add(marker.uid)
+    }
+
+    // --- MECP ------------------------------------------------------------------------------
+
+    private fun onMecp(sender: String, where: String, message: Mecp.Message, verified: Boolean) {
+        log("MECP from $sender $where: ${Mecp.describe(message)}")
+        val now = clock()
+        val beaconOff = BEACON_OFF in message.codes
+        if (beaconOff || FORGET in message.codes) {
+            if (!verified) {
+                val at = CLOCK.format(now)
+                val note = "$at UTC: \"${Mecp.describe(message)}\" sent $where under this name, which a channel does not verify; not acted on"
+                picture.noteOnMecp(sender, note, beaconFirst = beaconOff)?.let { sendMecpMarker(it.uid) }
+                log("MECP: a cancel from \"$sender\" $where is not acted on, since a channel can't show who sent it")
+                return
+            }
+            if (beaconOff) {
+                picture.endBeacon(sender, where, message, now.epochSecond)?.let { sendMecpMarker(it.uid) }
+                for ((uid, place) in alerts.entries.toList()) if (place.sender == sender) cancelAlert(uid)
+            } else {
+                picture.forgetLatestMecp(sender)?.let { place ->
+                    cancelAlert(alertUid(place))
+                    removeGoneMecpMarkers()
+                }
+            }
+            return
+        }
+        val place = picture.putMecp(sender, where, message, now.epochSecond) ?: return
+        sendMecpMarker(place.uid)
+        // At the marker limit, the least serious marker goes.
+        removeGoneMecpMarkers()
+        if (message.severity == 0 && !message.isDrill && alarm) raiseAlert(place)
+    }
+
+    private fun sendMecpMarker(uid: String) {
+        picture.markers(clock().epochSecond).firstOrNull { it.uid == uid }?.let(::sendMarker)
+    }
+
+    /** Takes off WearTAK's map the MECP markers MeshPicture no longer has (forgotten, expired, over the limit). */
+    private fun removeGoneMecpMarkers() {
+        val current = picture.markers(clock().epochSecond).mapTo(HashSet()) { it.uid }
+        for (uid in mecpOnMap.toList()) {
+            if (uid in current) continue
+            mecpOnMap.remove(uid)
+            val now = clock()
+            send(Item("$uid-delete-${now.toEpochMilli()}", uid, null, CotEvents.delete(uid, now), keep = true))
+        }
+    }
+
+    private fun alertUid(place: MeshPicture.MecpPlace) = "MECP-ALERT-${place.uid.removePrefix(MECP_PREFIX)}"
+
+    /** Raises WearTAK's emergency alert once per MAYDAY. */
+    private fun raiseAlert(place: MeshPicture.MecpPlace) {
+        val uid = alertUid(place)
+        if (uid in alerts) return
+        val now = clock()
+        val about = picture.companionNamed(place.sender)?.let { picture.markerUid(it) } ?: place.uid
+        val xml = CotEvents.emergencyAlert(uid, about, place.sender, place.latitude, place.longitude, now, ALERT_STALE)
+        send(Item("$uid.${now.toEpochMilli()}", about, place.sender, xml, keep = true))
+        alerts[uid] = place
+        log("MECP: raised WearTAK's emergency alert for the MAYDAY from ${place.sender}")
+    }
+
+    private fun cancelAlert(uid: String) {
+        val place = alerts.remove(uid) ?: return
+        val now = clock()
+        val xml = CotEvents.emergencyCancel(uid, place.sender, place.latitude, place.longitude, now)
+        send(Item("$uid-cancel-${now.toEpochMilli()}", uid, place.sender, xml, keep = true))
+        log("MECP: cancelled WearTAK's emergency alert for ${place.sender}")
+    }
+
+    /** An MECP message as WearTAK shows it: the sender, the message in English, and the code line below. */
+    private fun mecpText(found: Mecp.Received): String {
+        val from = found.sender?.let { "$it: " } ?: ""
+        return "$from${Mecp.describe(found.message)}\n${found.message.raw}"
     }
 
     private fun deliverOrHold(message: Any) {
@@ -151,7 +278,7 @@ class MeshFeed(
             is DirectMessage -> picture.directLine(message, user)
             else -> return
         }
-        send(Item(spec.messageId, spec.senderUid, spec.senderCallsign, WearTakChat.direct(spec, to, clock()), chat = true))
+        send(Item(spec.messageId, spec.senderUid, spec.senderCallsign, WearTakChat.direct(spec, to, clock()), keep = true))
     }
 
     companion object {
@@ -166,8 +293,19 @@ class MeshFeed(
         /** Messages kept while waiting for the user's callsign. */
         const val MAX_HELD = 200
 
-        /** MECP (emergency) markers aren't sent yet; a later step. */
+        /** MeshPicture's MECP markers. */
         private const val MECP_PREFIX = "MECP-"
+
+        /** "I am OK", ending a beacon. */
+        private const val BEACON_OFF = "B03"
+
+        /** "Disregard my last message". */
+        private const val FORGET = "D04"
+
+        /** As in the bridge: an alert outlives a missed cancel by an hour at most. */
+        private val ALERT_STALE: Duration = Duration.ofHours(1)
+
+        private val CLOCK: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneOffset.UTC)
 
         /** Stands in for the user's uid, which WearTAK doesn't tell plugins and WearTakChat doesn't use. */
         private const val USER_UID = "WEARTAK-USER"

@@ -49,6 +49,7 @@ class RadioActivity : ComponentActivity() {
     private var link by mutableStateOf<LinkState>(LinkState.Off)
     private var chosen by mutableStateOf<ChosenRadio?>(null)
     private var permitted by mutableStateOf(false)
+    private var mecpAlarm by mutableStateOf(false)
 
     private val onLink: (LinkState) -> Unit = { link = it }
 
@@ -77,6 +78,7 @@ class RadioActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         chosen = RadioChoice.get(this)
+        mecpAlarm = Settings.mecpAlarm(this)
         val wasPermitted = permitted
         permitted = hasPermission()
         RadioLink.addListener(onLink)
@@ -171,6 +173,16 @@ class RadioActivity : ComponentActivity() {
                 if (current != null) {
                     item { WideChip("Try again now", secondary = true, enabled = link is LinkState.Waiting || link is LinkState.Connecting) { RadioLink.restart(this@RadioActivity) } }
                     item { WideChip("Forget radio", secondary = true) { forget() } }
+                }
+                item {
+                    WideChip(
+                        "MAYDAY alarm: ${if (mecpAlarm) "On" else "Off"}",
+                        detail = "WearTAK's emergency alert for a MECP MAYDAY",
+                        secondary = !mecpAlarm,
+                    ) {
+                        mecpAlarm = !mecpAlarm
+                        Settings.setMecpAlarm(this@RadioActivity, mecpAlarm)
+                    }
                 }
                 item { Note("One app per radio: disconnect it in WearMesh or the MeshCore app before using it here.") }
             }

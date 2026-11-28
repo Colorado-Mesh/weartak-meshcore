@@ -7,7 +7,7 @@ import org.junit.Test
 
 class ChatQueueTest {
     private val logs = ArrayList<String>()
-    private fun item(n: Int) = MeshFeed.Item("m$n", "MESHCORE-CH-0", "#Public", "<event/>", chat = true)
+    private fun item(n: Int) = MeshFeed.Item("m$n", "MESHCORE-CH-0", "#Public", "<event/>", keep = true)
 
     @Test
     fun linesStayUntilWearTakTakesThem() {

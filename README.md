@@ -4,7 +4,7 @@ A [WearTAK](https://github.com/aegorsuch/weartak-wearos) plugin that connects We
 
 ## Status
 
-**M3, in testing.** While WearTAK runs the plugin, mesh traffic from the chosen MeshCore radio appears in WearTAK. Nodes with a position show on the map; companions also appear in WearTAK's contacts. Each mesh channel and each node you hear from in a DM is its own WearTAK conversation, named after the channel (`#Public`) or the node. Replying to the mesh is M4. How to try it is in [docs/testing-m3.md](docs/testing-m3.md).
+**M3, in testing.** While WearTAK runs the plugin, mesh traffic from the chosen MeshCore radio appears in WearTAK. Nodes with a position show on the map; companions also appear in WearTAK's contacts. Each mesh channel and each node you hear from in a DM is its own WearTAK conversation, named after the channel (`#Public`) or the node. MECP emergency messages show decoded, with spot markers and, if you turn it on, WearTAK's emergency alert for a MAYDAY. Replying to the mesh is M4. How to try it is in [docs/testing-m3.md](docs/testing-m3.md).
 
 M2 (the radio link, shown as WearTAK's "MeshCore radio" route) passed on 18 November 2026; see [docs/testing-m2.md](docs/testing-m2.md).
 

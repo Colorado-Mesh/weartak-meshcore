@@ -13,8 +13,8 @@ android {
         // Wear OS 4, as for WearMesh. WearTAK itself needs API 34.
         minSdk = 33
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.0.3-dev"
+        versionCode = 4
+        versionName = "0.0.4-dev"
     }
 
     signingConfigs {

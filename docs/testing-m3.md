@@ -36,4 +36,21 @@ Send the log either way. Lines like `WearTAK refused … code N` or `new transpo
 - **Why every channel is a "direct" conversation.** WearTAK only accepts a group chat if the user's own uid is listed in it, and it doesn't tell plugins that uid. A chat from a channel's own uid to your callsign is accepted, so each channel is a conversation with a contact named after it. The bridge shows channels to ATAK the same way.
 - **Chat is kept until WearTAK takes it, while the plugin's process lives.** The radio no longer has a message once the plugin collects it, so the plugin queues each chat line until WearTAK accepts it. That covers WearTAK refusing CoT while its phone companion is connected, the transport being replaced, and WearTAK unbinding and rebinding the plugin. The queue is retried at every delivery and every 15 minutes. A line is dropped if WearTAK says it never will take it, or past 200 waiting, and either is logged. **The queue is only in memory: if Android ends the plugin's process, anything still queued is lost, with no log line.** Keep an eye out for messages that the radio's other apps never show.
 - **Session renewals.** WearTAK admits 256 messages per transport session and never frees them. The plugin registers a new session after 224, so the log shows `new transport session` every so often. That's expected.
-- **Not yet:** replies (M4), and MECP emergency markers and alerts.
+- **Not yet:** replies (M4).
+
+## MECP (emergency messages)
+
+MECP messages are handled as in the bridge, through the same code:
+
+- **In the chat,** a MECP line shows decoded ("🆘 MAYDAY: Injury …"), with the code line below it.
+- **On the map,** a MECP message with a position becomes a spot marker in its severity's colour, with the decoded text in its details. MECP markers always show, beside the 50 nodes.
+- **Beacons (B01)** are one marker per sender. "I am OK" (B03) ends the beacon. **D04** ("disregard my last message") takes the sender's latest marker off the map.
+- **A cancel (B03 or D04) is acted on only from a direct message.** A channel shows only a name, which anyone can type, so a cancel there just adds a note to the marker.
+- **MAYDAY alarm.** With **MAYDAY alarm: On** on the plugin's radio screen, a real MAYDAY (severity 0, not a drill) also raises WearTAK's emergency alert, and the sender's B03 or D04 by DM cancels it. It's off by default, as in the bridge.
+
+To test, from another radio:
+
+1. Send `MECP/1/M16 P05 <lat>,<lon>` on a channel, using a position near you. A decoded line appears in that channel's conversation, plus a spot marker. There's no alarm, since it isn't a MAYDAY.
+2. Turn **MAYDAY alarm** on, then DM the radio `MECP/0/M01 <lat>,<lon>`. You get a decoded line, a red marker, and WearTAK's emergency alert.
+3. DM `MECP/0/D04`. The alert is cancelled and the marker leaves the map.
+4. Send `MECP/0/B03` on a channel under the same name. It isn't acted on, and the marker gets a note saying so.
