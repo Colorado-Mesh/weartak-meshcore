@@ -31,6 +31,11 @@ class ChatQueue(private val max: Int = MAX_QUEUED, private val log: (String) -> 
     val size: Int get() = items.size
 
     fun add(item: MeshFeed.Item) {
+        // A cancelled alert that WearTAK hasn't taken yet isn't sent at all. The cancel still is,
+        // since an earlier copy of that alert may already be in WearTAK.
+        item.cancels?.let { uid ->
+            if (items.removeAll { it.alertUid == uid }) log("alert $uid was cancelled before WearTAK took it; not sent")
+        }
         items.addLast(item)
         while (items.size > max) {
             val dropped = items.removeFirst()

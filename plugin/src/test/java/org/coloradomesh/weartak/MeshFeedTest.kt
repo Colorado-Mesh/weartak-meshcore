@@ -80,7 +80,7 @@ class MeshFeedTest {
     fun markersStayLongerThanTheRefresh() {
         startUp(node(1, "Ridge", 40.0, -105.2))
         feed.onReady()
-        assertTrue(sent.single().xml.contains("stale=\"2026-11-20T19:00:00Z\""))
+        assertTrue(sent.single().xml.contains("stale=\"2026-11-20T20:00:00Z\""))
         assertTrue(MeshFeed.MARKER_STALE > MeshFeed.REFRESH)
     }
 
@@ -304,5 +304,32 @@ class MeshFeedTest {
         mecpNow = now.plusSeconds(61 * 60)
         mecp.onDirectMessage(DirectMessage(alice, "MECP/0/M01", mecpNow.epochSecond))
         assertEquals(2, sent.count { it.xml.contains("type=\"b-a-o-tbl\"") })
+    }
+
+    @Test
+    fun aD04AfterTheSendersMarkerExpiredCancelsTheirLatestAlert() {
+        val mecp = mecpFeed(alarm = true)
+        val alice = key(7).take(12)
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/3/M16 39.95,-105.15", mecpNow.epochSecond))
+        assertTrue(sent.any { it.senderUid.startsWith("MECP-") && it.xml.contains("lat=\"39.950000\"") })
+        // The routine marker's two hours pass; then a MAYDAY with no position, and a D04.
+        mecpNow = now.plusSeconds(2 * 3600 + 60)
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/M01", mecpNow.epochSecond))
+        assertEquals(1, sent.count { it.xml.contains("type=\"b-a-o-tbl\"") })
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/D04", mecpNow.epochSecond + 60))
+        assertEquals(1, sent.count { it.xml.contains("type=\"b-a-o-can\"") })
+    }
+
+    @Test
+    fun aCancelStillReachesAnAlertPastItsHour() {
+        val mecp = mecpFeed(alarm = true)
+        val alice = key(7).take(12)
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/M01", mecpNow.epochSecond))
+        val alert = sent.single { it.xml.contains("type=\"b-a-o-tbl\"") }
+        // It may still be queued, so a cancel after its hour must still be sent.
+        mecpNow = now.plusSeconds(61 * 60)
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/B03", mecpNow.epochSecond))
+        val cancel = sent.single { it.xml.contains("type=\"b-a-o-can\"") }
+        assertEquals(alert.alertUid, cancel.cancels)
     }
 }

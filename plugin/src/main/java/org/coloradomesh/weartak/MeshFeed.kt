@@ -62,6 +62,10 @@ class MeshFeed(
         val keep: Boolean = false,
         /** Takes the marker [senderUid] off WearTAK's map; a newer marker with that uid supersedes it. */
         val delete: Boolean = false,
+        /** The emergency alert this item raises, if it raises one. */
+        val alertUid: String? = null,
+        /** The emergency alert this item cancels: a copy of that alert still queued isn't sent. */
+        val cancels: String? = null,
         /** Where the item comes in the order the feed made them; set by [MarkerOrder]. */
         val order: Long = 0,
     )
@@ -85,7 +89,8 @@ class MeshFeed(
     /**
      * Emergency alerts raised in WearTAK, by the alert's uid, so each is raised once while it
      * lasts and can be cancelled. In the order raised, so a sender's latest is the last of theirs.
-     * An entry goes once its alert is past [ALERT_STALE], so the same MAYDAY later raises it again.
+     * An entry past [ALERT_STALE] no longer stops the same MAYDAY raising the alert again, but is
+     * kept (up to [MAX_ALERTS]) for a cancel: the alert may still be queued, not yet in WearTAK.
      */
     private val alerts = LinkedHashMap<String, Raised>()
 
@@ -203,7 +208,6 @@ class MeshFeed(
     private fun onMecp(sender: String, where: String, message: Mecp.Message, verified: Boolean, advertised: Pair<Double, Double>? = null) {
         log("MECP from $sender $where: ${Mecp.describe(message)}")
         val now = clock()
-        dropExpiredAlerts(now)
         val beaconOff = BEACON_OFF in message.codes
         if (beaconOff || FORGET in message.codes) {
             if (!verified) {
@@ -217,6 +221,8 @@ class MeshFeed(
                 picture.endBeacon(sender, where, message, now.epochSecond)?.let { sendMecpMarker(it.uid) }
                 for ((uid, raised) in alerts.entries.toList()) if (raised.place.sender == sender) cancelAlert(uid)
             } else {
+                // An expired marker isn't their last message any more: purge before choosing.
+                removeGoneMecpMarkers()
                 val place = picture.forgetLatestMecp(sender)
                 if (place != null) {
                     cancelAlert(alertUid(place))
@@ -273,25 +279,22 @@ class MeshFeed(
     private fun raiseAlert(place: MeshPicture.MecpPlace) {
         val uid = alertUid(place)
         val now = clock()
-        dropExpiredAlerts(now)
-        if (uid in alerts) return
+        val earlier = alerts[uid]
+        if (earlier != null && Duration.between(earlier.at, now) < ALERT_STALE) return
+        alerts.remove(uid)
         val about = picture.companionNamed(place.sender)?.let { picture.markerUid(it) } ?: place.uid
         val xml = CotEvents.emergencyAlert(uid, about, place.sender, place.latitude, place.longitude, now, ALERT_STALE)
-        send(Item("$uid.${now.toEpochMilli()}", about, place.sender, xml, keep = true))
+        send(Item("$uid.${now.toEpochMilli()}", about, place.sender, xml, keep = true, alertUid = uid))
         alerts[uid] = Raised(place, now)
+        while (alerts.size > MAX_ALERTS) alerts.remove(alerts.keys.first())
         log("MECP: raised WearTAK's emergency alert for the MAYDAY from ${place.sender}")
-    }
-
-    /** Forgets alerts past [ALERT_STALE]: WearTAK has dropped them, and there's nothing to cancel. */
-    private fun dropExpiredAlerts(now: Instant) {
-        alerts.values.removeAll { Duration.between(it.at, now) >= ALERT_STALE }
     }
 
     private fun cancelAlert(uid: String) {
         val place = alerts.remove(uid)?.place ?: return
         val now = clock()
         val xml = CotEvents.emergencyCancel(uid, place.sender, place.latitude, place.longitude, now)
-        send(Item("$uid-cancel-${now.toEpochMilli()}", uid, place.sender, xml, keep = true))
+        send(Item("$uid-cancel-${now.toEpochMilli()}", uid, place.sender, xml, keep = true, cancels = uid))
         log("MECP: cancelled WearTAK's emergency alert for ${place.sender}")
     }
 
@@ -331,8 +334,13 @@ class MeshFeed(
 
         val MAX_AGE: Duration = Duration.ofHours(24)
         const val MAX_MARKERS = 50
-        /** Long enough that a refresh delayed by Doze doesn't let markers expire in WearTAK. */
-        val MARKER_STALE: Duration = Duration.ofMinutes(60)
+        /**
+         * Long enough that a late refresh doesn't let markers expire in WearTAK: Android may run
+         * the refresh alarm up to an hour late, and later still in deep Doze, since an exact alarm
+         * would need a permission a plugin shouldn't ask for. Only matters once refreshes stop
+         * (the plugin stopped) or a node drops out of the [MAX_MARKERS]: then it lingers this long.
+         */
+        val MARKER_STALE: Duration = Duration.ofHours(2)
         val REFRESH: Duration = Duration.ofMinutes(15)
 
         /** Messages kept while waiting for the user's callsign. */
@@ -349,6 +357,9 @@ class MeshFeed(
 
         /** As in the bridge: an alert outlives a missed cancel by an hour at most. */
         private val ALERT_STALE: Duration = Duration.ofHours(1)
+
+        /** Alerts remembered for a later cancel; past this the oldest is forgotten. */
+        private const val MAX_ALERTS = 100
 
         private val CLOCK: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneOffset.UTC)
 

@@ -68,4 +68,15 @@ class ChatQueueTest {
         queue.drain { left.add(it.messageId); Outcome.DONE }
         assertEquals(listOf("MECP-B-2-delete-1", "m1"), left)
     }
+
+    @Test
+    fun aCancelTakesItsStillQueuedAlertOut() {
+        val queue = ChatQueue(log = { logs.add(it) })
+        queue.add(MeshFeed.Item("MECP-ALERT-1.1", "MESHCORE-N-1", "Alice", "<alert/>", keep = true, alertUid = "MECP-ALERT-1"))
+        queue.add(item(1))
+        queue.add(MeshFeed.Item("MECP-ALERT-1-cancel-2", "MECP-ALERT-1", "Alice", "<cancel/>", keep = true, cancels = "MECP-ALERT-1"))
+        val left = ArrayList<String>()
+        queue.drain { left.add(it.messageId); Outcome.DONE }
+        assertEquals(listOf("m1", "MECP-ALERT-1-cancel-2"), left)
+    }
 }
