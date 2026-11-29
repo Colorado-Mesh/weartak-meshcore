@@ -22,6 +22,7 @@ import org.coloradomesh.meshcore.protocol.CompanionClient
 import org.coloradomesh.meshcore.protocol.Contact
 import org.coloradomesh.meshcore.protocol.DeviceInfo
 import org.coloradomesh.meshcore.protocol.DirectMessage
+import org.coloradomesh.meshcore.protocol.DirectOutcome
 import org.coloradomesh.meshcore.protocol.SelfInfo
 
 /**
@@ -76,7 +77,8 @@ object RadioLink {
 
     private var app: Context? = null
     private var wanted = false
-    private var session: RadioSession? = null
+    /** Written on the main thread; read by [outboxRadio] on WearTAK's Binder threads too. */
+    @Volatile private var session: RadioSession? = null
 
     /** Read on the link's thread too, to drop events from a link already replaced. */
     @Volatile private var generation = 0
@@ -92,8 +94,21 @@ object RadioLink {
     /** The radio's own node name, once it has said it; shown in place of its Bluetooth name. */
     private var nodeName: String? = null
 
-    var state: LinkState = LinkState.Off
+    @Volatile var state: LinkState = LinkState.Off
         private set
+
+    /** The link as the outbox uses it to send replies to the mesh (M4). Any thread. */
+    val outboxRadio = object : Outbox.Radio {
+        override val ready: Boolean get() = state is LinkState.Connected && session != null
+
+        override fun sendChannel(index: Int, text: String): Boolean {
+            val current = session ?: return false
+            current.sendChannelText(index, text)
+            return true
+        }
+
+        override fun sendDirect(publicKeyHex: String, text: String): Long? = session?.sendDirectText(publicKeyHex, text)
+    }
 
     /** Calls [listener] now with the current state, then on every change. */
     fun addListener(listener: (LinkState) -> Unit) {
@@ -193,6 +208,21 @@ object RadioLink {
                 if (mine == generation) feed?.onDirectMessage(message)
             }
 
+            // Replies to the mesh (M4). Results from a link already replaced find nothing waiting:
+            // the outbox let go of its messages when that link closed.
+            override fun onSendResult(channelIndex: Int, text: String, accepted: Boolean) {
+                MeshTraffic.outbox.onChannelResult(channelIndex, text, accepted)
+            }
+
+            override fun onDirectResult(id: Long, publicKeyHex: String, text: String, outcome: DirectOutcome) {
+                val kind = when (outcome) {
+                    DirectOutcome.DELIVERED -> Outbox.DirectOutcomeKind.DELIVERED
+                    DirectOutcome.UNCONFIRMED -> Outbox.DirectOutcomeKind.UNCONFIRMED
+                    DirectOutcome.REFUSED -> Outbox.DirectOutcomeKind.REFUSED
+                }
+                if (mine == generation) MeshTraffic.outbox.onDirectResult(id, kind)
+            }
+
             override fun onSelf(info: SelfInfo) {
                 if (mine == generation) feed?.onSelf(info)
                 main.post {
@@ -259,6 +289,8 @@ object RadioLink {
         session?.close()
         session = null
         feed?.reset()
+        // Replies the radio hadn't answered for won't be answered now.
+        MeshTraffic.outbox.linkClosed()
         lastClosedAt = SystemClock.elapsedRealtime()
         Log.i(TAG, "radio link closed: $reason")
         if (!wanted) return
@@ -294,6 +326,7 @@ object RadioLink {
         session?.close()
         feed?.reset()
         session = null
+        MeshTraffic.outbox.linkClosed()
     }
 
     private fun label(): String = nodeName ?: radio?.name ?: "the radio"

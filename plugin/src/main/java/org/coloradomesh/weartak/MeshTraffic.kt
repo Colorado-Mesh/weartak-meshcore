@@ -13,6 +13,10 @@ import android.util.Log
  * Chat goes into the queue as soon as [feed] produces it, on the caller's thread, so a service
  * shutting down can't drop it in between. While a service is running it sets [sink], which
  * sends markers on and drains the queue into WearTAK.
+ *
+ * Replies from WearTAK to the mesh (M4) go through [outbox], here for the same reason: the radio's
+ * answers can come after a service has gone. A running service sets [reporter] to pass their
+ * delivery stages to WearTAK.
  */
 object MeshTraffic {
     private const val TAG = MeshCorePluginService.TAG
@@ -37,6 +41,20 @@ object MeshTraffic {
 
     /** Whether a marker was removed after it was made, so sending it would put it back. */
     fun superseded(item: MeshFeed.Item): Boolean = synchronized(chats) { order.superseded(item) }
+
+    /** The running service's way to report replies' delivery stages to WearTAK, or null. */
+    @Volatile var reporter: ((Outbox.Delivery) -> Unit)? = null
+
+    /** WearTAK's Network Preferences switch for the plugin: whether replies go to the mesh. */
+    @Volatile var sendToMesh: Boolean = true
+
+    val outbox = Outbox(
+        radio = RadioLink.outboxRadio,
+        report = { reporter?.invoke(it) },
+        note = { uid, text -> feed.note(uid, text) },
+        enabled = { sendToMesh },
+        log = { Log.i(TAG, it) },
+    )
 
     /** Offers WearTAK the queued chat, oldest first, until a line has to wait. */
     fun drainChats(deliver: (MeshFeed.Item) -> ChatQueue.Outcome) {

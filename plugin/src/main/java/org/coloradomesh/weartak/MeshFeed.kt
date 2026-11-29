@@ -6,6 +6,7 @@ import org.coloradomesh.meshcore.protocol.Contact
 import org.coloradomesh.meshcore.protocol.DirectMessage
 import org.coloradomesh.meshcore.protocol.Mecp
 import org.coloradomesh.meshcore.protocol.SelfInfo
+import org.coloradomesh.meshcore.tak.ChatSpec
 import org.coloradomesh.meshcore.tak.ClientIdentity
 import org.coloradomesh.meshcore.tak.CotEvents
 import org.coloradomesh.meshcore.tak.MarkerSpec
@@ -83,6 +84,15 @@ class MeshFeed(
     /** Messages that came before the user's callsign was known, oldest first. */
     private val held = ArrayDeque<Any>()
 
+    /**
+     * The conversations given to WearTAK, by uid, with the callsign each was titled with, so the
+     * plugin can post a note in one (M4) even while the radio is away. Kept through [reset].
+     */
+    private val conversations = LinkedHashMap<String, String>()
+
+    /** For notes' message ids, unique within a millisecond. */
+    private var noteSequence = 0
+
     /** MECP markers sent to WearTAK, so one gone from the picture can be taken off its map. */
     private val mecpOnMap = HashSet<String>()
 
@@ -148,6 +158,32 @@ class MeshFeed(
             val advertised = contact?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.let { it.latitude to it.longitude }
             onMecp(sender, "in a direct message", mecp.message, verified = contact != null, advertised = advertised)
         }
+    }
+
+    /**
+     * The channel or node a reply in the conversation [uid] goes to, or null when the radio
+     * doesn't have it (M4).
+     */
+    @Synchronized
+    fun target(uid: String): Outbox.Target? {
+        picture.channelFor(room = "", roomId = uid)?.let { channel ->
+            val label = conversations[uid] ?: channel.name
+            return Outbox.Target.Channel(uid, label, picture.maxTextBytes(), channel.index)
+        }
+        val node = picture.companionFor(uid) ?: return null
+        return Outbox.Target.Direct(uid, picture.displayName(node), picture.maxDirectTextBytes(), node.publicKeyHex)
+    }
+
+    /**
+     * Posts [text] in the conversation [uid] as if from its channel or node: how the plugin says a
+     * reply wasn't sent (M4). Nothing when WearTAK hasn't been given that conversation.
+     */
+    @Synchronized
+    fun note(uid: String, text: String) {
+        val callsign = conversations[uid] ?: return
+        val now = clock()
+        val id = "note-${now.toEpochMilli()}-${++noteSequence}"
+        deliverOrHold(ChatSpec(room = callsign, senderUid = uid, senderCallsign = callsign, text = text, messageId = id, sentAt = now))
     }
 
     /** Sends every marker again, before the last ones go stale. Called every [REFRESH]. */
@@ -323,8 +359,12 @@ class MeshFeed(
         val spec = when (message) {
             is ChannelMessage -> picture.chatLine(message, user) ?: return
             is DirectMessage -> picture.directLine(message, user)
+            is ChatSpec -> message
             else -> return
         }
+        conversations.remove(spec.senderUid)
+        conversations[spec.senderUid] = spec.senderCallsign
+        while (conversations.size > MAX_CONVERSATIONS) conversations.remove(conversations.keys.first())
         send(Item(spec.messageId, spec.senderUid, spec.senderCallsign, WearTakChat.direct(spec, to, clock()), keep = true))
     }
 
@@ -342,6 +382,9 @@ class MeshFeed(
          */
         val MARKER_STALE: Duration = Duration.ofHours(2)
         val REFRESH: Duration = Duration.ofMinutes(15)
+
+        /** Conversations remembered for notes; past this the least recently used is forgotten. */
+        private const val MAX_CONVERSATIONS = 500
 
         /** Messages kept while waiting for the user's callsign. */
         const val MAX_HELD = 200
