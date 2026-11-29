@@ -25,11 +25,11 @@ Force-stop WearTAK and open it again, so it reads the plugin's new setting.
 ## Steps and what success looks like
 
 1. **The switch.** Open WearTAK's Network Preferences. The MeshCore row now has an on/off switch, on by default: **Send to the mesh**. The log shows `send to the mesh: on` if you change it.
-2. **Reply on a channel.** In the `#Public` conversation, send a short reply. It arrives on the other radio as `<your radio's name>: <text>`. The log shows `WearTAK chat … to MESHCORE-CH-0: code 0`, then `reply to #Public: given to the radio`.
+2. **Reply on a channel.** In the `#Public` conversation, send a short reply. It arrives on the other radio as `<your radio's name>: <text>`. The log shows `reply to #Public: given to the radio`, then `WearTAK chat … to MESHCORE-CH-0: code 0`.
 3. **Reply to a node.** In a node's conversation, send a reply. It arrives on that node as a DM. The log shows `reply to <name>: given to the radio, waiting for an acknowledgement`, then `reply to <name>: acknowledged`.
 4. **Too long.** Send a reply over the limit: 133 bytes on a channel (less with a long radio name), 160 in a DM. A rough test is three lines of text. It isn't sent; a note appears in the conversation, as if from the channel or node: "Not sent: too long for the mesh (N of M bytes). Shorten it and send again." Emoji and accented letters count as 2–4 bytes each.
 5. **No radio.** Turn the radio off and reply. A note says "Not sent: the radio isn't connected."
-6. **No acknowledgement.** Reply to a node that's out of range or switched off. After the radio's tries (up to about a minute or two), a note says "Not confirmed: no acknowledgement from <name>. It may still have arrived."
+6. **No acknowledgement.** Turn the watch's radio back on and wait for Connected. Then reply to a node that's out of range or switched off. After the radio's tries (up to about a minute or two), a note says "Not confirmed: no acknowledgement from <name>. It may still have arrived."
 7. **Switch off.** Turn **Send to the mesh** off in Network Preferences and reply. Nothing goes out on the radio. (WearTAK stops offering the plugin replies; if one still reaches it, a note says sending is off.) Turn it back on afterwards.
 8. **Other chats aren't touched.** If you can, chat with a non-mesh contact (not needed if you have none). The plugin ignores it: the log shows `code 8` for it and no note appears.
 

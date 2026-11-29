@@ -22,12 +22,8 @@ object Settings {
     }
 
     /**
-     * Whether a MECP MAYDAY raises WearTAK's emergency alert. Off by default, as in the bridge:
-     * the alert is loud, and a MAYDAY still shows as a marker and in the chat without it.
-     */
-    /**
      * Conversation titles by uid, kept across restarts of the plugin so a failure note can go in a
-     * conversation WearTAK already shows (see [MeshFeed.note]). A few hundred bytes per channel or node.
+     * conversation WearTAK already shows (see [MeshFeed.note]). A few dozen bytes per channel or node.
      */
     fun conversationNames(context: Context): MeshFeed.Names = object : MeshFeed.Names {
         private val prefs: SharedPreferences = context.getSharedPreferences(NAMES_FILE, Context.MODE_PRIVATE)
@@ -41,6 +37,10 @@ object Settings {
 
     private const val NAMES_FILE = "conversations"
 
+    /**
+     * Whether a MECP MAYDAY raises WearTAK's emergency alert. Off by default, as in the bridge:
+     * the alert is loud, and a MAYDAY still shows as a marker and in the chat without it.
+     */
     fun mecpAlarm(context: Context): Boolean =
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean(MECP_ALARM, false)
 

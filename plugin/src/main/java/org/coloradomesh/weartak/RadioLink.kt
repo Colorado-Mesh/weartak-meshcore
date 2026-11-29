@@ -208,10 +208,11 @@ object RadioLink {
                 if (mine == generation) feed?.onDirectMessage(message)
             }
 
-            // Replies to the mesh (M4). Results from a link already replaced find nothing waiting:
-            // the outbox let go of its messages when that link closed.
+            // Replies to the mesh (M4). Results from a link already replaced are dropped: the outbox
+            // failed that link's messages when it closed, and a late channel result could otherwise
+            // match the same text sent again on the new link.
             override fun onSendResult(channelIndex: Int, text: String, accepted: Boolean) {
-                MeshTraffic.outbox.onChannelResult(channelIndex, text, accepted)
+                if (mine == generation) MeshTraffic.outbox.onChannelResult(channelIndex, text, accepted)
             }
 
             override fun onDirectResult(id: Long, publicKeyHex: String, text: String, outcome: DirectOutcome) {
