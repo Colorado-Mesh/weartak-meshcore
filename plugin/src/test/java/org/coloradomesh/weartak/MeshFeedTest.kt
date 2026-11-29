@@ -386,4 +386,25 @@ class MeshFeedTest {
         restarted.note("MESHCORE-CH-0", "Not sent: the radio isn't connected.")
         assertTrue(later.single().xml.contains("senderCallsign=\"#Public\""))
     }
+
+    @Test
+    fun mapTitlesLoseEmojiThatWearTakCouldCutInHalf() {
+        startUp()
+        feed.setCallsign("WEAROS-1")
+        feed.onReady()
+        sent.clear()
+        feed.onChannelMessage(ChannelMessage(1, "\uD83D\uDD25 W0RMT 02: MECP/3/M16 39.9766,-105.1474", now.epochSecond))
+        val marker = sent.single { it.senderUid.startsWith("MECP-") }
+        val title = Regex("""\bcallsign="([^"]*)"""").find(marker.xml)!!.groupValues[1]
+        assertTrue(title, title.none { Character.isSurrogate(it) })
+        assertTrue(title, title.endsWith("W0RMT 02"))
+        // The chat line keeps the emoji.
+        assertTrue(sent.single { it.keep }.xml.contains("\uD83D\uDD25 W0RMT 02"))
+    }
+
+    @Test
+    fun aTitleOfOnlyEmojiStillHasOne() {
+        assertEquals("<contact callsign=\"MeshCore\"/>", MeshFeed.mapSafe("<contact callsign=\"\uD83D\uDD25\uD83D\uDD25\"/>"))
+        assertEquals("<__chat senderCallsign=\"\uD83D\uDD25\"/>", MeshFeed.mapSafe("<__chat senderCallsign=\"\uD83D\uDD25\"/>"))
+    }
 }

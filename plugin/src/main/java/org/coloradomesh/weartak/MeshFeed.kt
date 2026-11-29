@@ -246,7 +246,7 @@ class MeshFeed(
         // An MECP marker already lasts as long as its message does; a node's is refreshed.
         val mecp = marker.uid.startsWith(MECP_PREFIX)
         val xml = CotEvents.marker(if (mecp) marker else marker.copy(staleAfter = MARKER_STALE), now)
-        send(Item("${marker.uid}.${now.toEpochMilli()}", marker.uid, marker.callsign, xml))
+        send(Item("${marker.uid}.${now.toEpochMilli()}", marker.uid, marker.callsign, mapSafe(xml)))
         if (mecp) mecpOnMap.add(marker.uid)
     }
 
@@ -335,7 +335,7 @@ class MeshFeed(
         alerts.remove(uid)
         val about = picture.companionNamed(place.sender)?.let { picture.markerUid(it) } ?: place.uid
         val xml = CotEvents.emergencyAlert(uid, about, place.sender, place.latitude, place.longitude, now, ALERT_STALE)
-        send(Item("$uid.${now.toEpochMilli()}", about, place.sender, xml, keep = true, alertUid = uid))
+        send(Item("$uid.${now.toEpochMilli()}", about, place.sender, mapSafe(xml), keep = true, alertUid = uid))
         alerts[uid] = Raised(place, now)
         while (alerts.size > MAX_ALERTS) alerts.remove(alerts.keys.first())
         log("MECP: raised WearTAK's emergency alert for the MAYDAY from ${place.sender}")
@@ -345,7 +345,7 @@ class MeshFeed(
         val place = alerts.remove(uid)?.place ?: return
         val now = clock()
         val xml = CotEvents.emergencyCancel(uid, place.sender, place.latitude, place.longitude, now)
-        send(Item("$uid-cancel-${now.toEpochMilli()}", uid, place.sender, xml, keep = true, cancels = uid))
+        send(Item("$uid-cancel-${now.toEpochMilli()}", uid, place.sender, mapSafe(xml), keep = true, cancels = uid))
         log("MECP: cancelled WearTAK's emergency alert for ${place.sender}")
     }
 
@@ -384,6 +384,21 @@ class MeshFeed(
     }
 
     companion object {
+        private val CALLSIGN = Regex("""\bcallsign="([^"]*)"""")
+        private val MAP_UNSAFE = Regex("""[\x{10000}-\x{10FFFF}\x{FE0E}\x{FE0F}\x{200D}]""")
+
+        /**
+         * [xml] with emoji outside Unicode's basic plane taken out of its map titles (callsign
+         * attributes). WearTAK shortens map titles by UTF-16 length (`ellipsizeMarkerTitle`), which
+         * can cut such an emoji in half, and MapLibre crashes WearTAK on the half ("wstring_convert:
+         * to_bytes error"). Chat keeps its emoji: only map titles are cut. Until WearTAK cuts safely.
+         */
+        internal fun mapSafe(xml: String): String = CALLSIGN.replace(xml) { match ->
+            val title = match.groupValues[1]
+            val safe = MAP_UNSAFE.replace(title, "").replace(Regex("""\s+"""), " ").trim()
+            "callsign=\"${safe.ifEmpty { "MeshCore" }}\""
+        }
+
         /** Put in marker remarks by MeshPicture ("linked through …"). */
         const val APP_NAME = "MeshCore for WearTAK"
 
