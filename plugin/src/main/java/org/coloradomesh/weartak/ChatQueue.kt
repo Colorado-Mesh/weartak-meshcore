@@ -39,6 +39,14 @@ class ChatQueue(private val max: Int = MAX_QUEUED, private val log: (String) -> 
     }
 
     /**
+     * A new marker [uid] is on its way, so a queued removal of the old one with that uid must not
+     * follow it and take the new one off the map. The new marker replaces the old one anyway.
+     */
+    fun dropDeletesFor(uid: String) {
+        if (items.removeAll { it.delete && it.senderUid == uid }) log("a new marker $uid replaces its queued removal")
+    }
+
+    /**
      * Offers the queued lines to [deliver], oldest first, until one has to wait. Lines that are
      * done or dropped leave the queue; the order of the rest is kept.
      */

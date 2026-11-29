@@ -24,7 +24,9 @@ object MeshTraffic {
 
     val feed = MeshFeed(
         send = { item ->
-            if (item.keep) synchronized(chats) { chats.add(item) }
+            synchronized(chats) {
+                if (item.keep) chats.add(item) else chats.dropDeletesFor(item.senderUid)
+            }
             sink?.invoke(item)
         },
         log = { Log.w(TAG, it) },

@@ -56,4 +56,16 @@ class ChatQueueTest {
         assertEquals(Outcome.WAIT, ChatQueue.outcomeOf(TransportResultCode.INACTIVE_SESSION))
         assertEquals(Outcome.WAIT, ChatQueue.outcomeOf(null))
     }
+
+    @Test
+    fun aNewMarkerDropsAQueuedRemovalOfTheSameUid() {
+        val queue = ChatQueue(log = { logs.add(it) })
+        queue.add(MeshFeed.Item("MECP-B-1-delete-1", "MECP-B-1", null, "<event/>", keep = true, delete = true))
+        queue.add(MeshFeed.Item("MECP-B-2-delete-1", "MECP-B-2", null, "<event/>", keep = true, delete = true))
+        queue.add(item(1))
+        queue.dropDeletesFor("MECP-B-1")
+        val left = ArrayList<String>()
+        queue.drain { left.add(it.messageId); Outcome.DONE }
+        assertEquals(listOf("MECP-B-2-delete-1", "m1"), left)
+    }
 }

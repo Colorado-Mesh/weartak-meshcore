@@ -60,6 +60,8 @@ class MeshFeed(
         val senderCallsign: String?,
         val xml: String,
         val keep: Boolean = false,
+        /** Takes the marker [senderUid] off WearTAK's map; a newer marker with that uid supersedes it. */
+        val delete: Boolean = false,
     )
 
     /** Whether a MAYDAY raises WearTAK's emergency alert. Off by default, as in the bridge. */
@@ -79,10 +81,13 @@ class MeshFeed(
     private val mecpOnMap = HashSet<String>()
 
     /**
-     * Emergency alerts raised in WearTAK, by the alert's uid, so each is raised once and can be
-     * cancelled. In the order raised, so a sender's latest is the last of theirs.
+     * Emergency alerts raised in WearTAK, by the alert's uid, so each is raised once while it
+     * lasts and can be cancelled. In the order raised, so a sender's latest is the last of theirs.
+     * An entry goes once its alert is past [ALERT_STALE], so the same MAYDAY later raises it again.
      */
-    private val alerts = LinkedHashMap<String, MeshPicture.MecpPlace>()
+    private val alerts = LinkedHashMap<String, Raised>()
+
+    private class Raised(val place: MeshPicture.MecpPlace, val at: Instant)
 
     @Synchronized
     fun setCallsign(value: String) {
@@ -196,6 +201,7 @@ class MeshFeed(
     private fun onMecp(sender: String, where: String, message: Mecp.Message, verified: Boolean, advertised: Pair<Double, Double>? = null) {
         log("MECP from $sender $where: ${Mecp.describe(message)}")
         val now = clock()
+        dropExpiredAlerts(now)
         val beaconOff = BEACON_OFF in message.codes
         if (beaconOff || FORGET in message.codes) {
             if (!verified) {
@@ -207,7 +213,7 @@ class MeshFeed(
             }
             if (beaconOff) {
                 picture.endBeacon(sender, where, message, now.epochSecond)?.let { sendMecpMarker(it.uid) }
-                for ((uid, place) in alerts.entries.toList()) if (place.sender == sender) cancelAlert(uid)
+                for ((uid, raised) in alerts.entries.toList()) if (raised.place.sender == sender) cancelAlert(uid)
             } else {
                 val place = picture.forgetLatestMecp(sender)
                 if (place != null) {
@@ -216,7 +222,7 @@ class MeshFeed(
                 } else {
                     // The picture forgot its markers (the link reset) but the alert is still up:
                     // "disregard my last message" cancels the sender's latest alert.
-                    alerts.entries.lastOrNull { it.value.sender == sender }?.let { cancelAlert(it.key) }
+                    alerts.entries.lastOrNull { it.value.place.sender == sender }?.let { cancelAlert(it.key) }
                 }
             }
             return
@@ -255,26 +261,32 @@ class MeshFeed(
             if (uid in current) continue
             mecpOnMap.remove(uid)
             val now = clock()
-            send(Item("$uid-delete-${now.toEpochMilli()}", uid, null, CotEvents.delete(uid, now), keep = true))
+            send(Item("$uid-delete-${now.toEpochMilli()}", uid, null, CotEvents.delete(uid, now), keep = true, delete = true))
         }
     }
 
     private fun alertUid(place: MeshPicture.MecpPlace) = "MECP-ALERT-${place.uid.removePrefix(MECP_PREFIX)}"
 
-    /** Raises WearTAK's emergency alert once per MAYDAY. */
+    /** Raises WearTAK's emergency alert once per MAYDAY, while that alert lasts. */
     private fun raiseAlert(place: MeshPicture.MecpPlace) {
         val uid = alertUid(place)
-        if (uid in alerts) return
         val now = clock()
+        dropExpiredAlerts(now)
+        if (uid in alerts) return
         val about = picture.companionNamed(place.sender)?.let { picture.markerUid(it) } ?: place.uid
         val xml = CotEvents.emergencyAlert(uid, about, place.sender, place.latitude, place.longitude, now, ALERT_STALE)
         send(Item("$uid.${now.toEpochMilli()}", about, place.sender, xml, keep = true))
-        alerts[uid] = place
+        alerts[uid] = Raised(place, now)
         log("MECP: raised WearTAK's emergency alert for the MAYDAY from ${place.sender}")
     }
 
+    /** Forgets alerts past [ALERT_STALE]: WearTAK has dropped them, and there's nothing to cancel. */
+    private fun dropExpiredAlerts(now: Instant) {
+        alerts.values.removeAll { Duration.between(it.at, now) >= ALERT_STALE }
+    }
+
     private fun cancelAlert(uid: String) {
-        val place = alerts.remove(uid) ?: return
+        val place = alerts.remove(uid)?.place ?: return
         val now = clock()
         val xml = CotEvents.emergencyCancel(uid, place.sender, place.latitude, place.longitude, now)
         send(Item("$uid-cancel-${now.toEpochMilli()}", uid, place.sender, xml, keep = true))

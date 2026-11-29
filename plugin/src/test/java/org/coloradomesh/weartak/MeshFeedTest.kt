@@ -162,9 +162,12 @@ class MeshFeedTest {
 
     // --- MECP --------------------------------------------------------------------------------
 
+    /** The MECP feeds' clock, which a test can move on. */
+    private var mecpNow = now
+
     private fun mecpFeed(alarm: Boolean): MeshFeed {
         val logs = ArrayList<String>()
-        return MeshFeed(send = { sent.add(it) }, clock = { now }, log = { logs.add(it) }).also {
+        return MeshFeed(send = { sent.add(it) }, clock = { mecpNow }, log = { logs.add(it) }).also {
             it.alarm = alarm
             it.onSelf(self())
             it.onContact(node(7, "Alice", 39.9, -105.1, type = Contact.TYPE_COMPANION))
@@ -287,5 +290,19 @@ class MeshFeedTest {
         mecp.onChannelMessage(ChannelMessage(1, "Alice: MECP/0/M01", now.epochSecond))
         assertTrue(sent.none { it.xml.contains("b-a-o-tbl") })
         assertTrue(sent.any { it.keep && it.xml.contains("type=\"b-t-f\"") })
+    }
+
+    @Test
+    fun theSameMaydayRaisesTheAlertAgainOnceTheFirstHasExpired() {
+        val mecp = mecpFeed(alarm = true)
+        val alice = key(7).take(12)
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/M01", mecpNow.epochSecond))
+        mecpNow = now.plusSeconds(30 * 60)
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/M01", mecpNow.epochSecond))
+        assertEquals(1, sent.count { it.xml.contains("type=\"b-a-o-tbl\"") })
+        // Past the alert's hour, WearTAK has dropped it: the same MAYDAY raises it again.
+        mecpNow = now.plusSeconds(61 * 60)
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/M01", mecpNow.epochSecond))
+        assertEquals(2, sent.count { it.xml.contains("type=\"b-a-o-tbl\"") })
     }
 }
