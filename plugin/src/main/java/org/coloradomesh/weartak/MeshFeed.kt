@@ -62,6 +62,8 @@ class MeshFeed(
         val keep: Boolean = false,
         /** Takes the marker [senderUid] off WearTAK's map; a newer marker with that uid supersedes it. */
         val delete: Boolean = false,
+        /** Where the item comes in the order the feed made them; set by [MarkerOrder]. */
+        val order: Long = 0,
     )
 
     /** Whether a MAYDAY raises WearTAK's emergency alert. Off by default, as in the bridge. */

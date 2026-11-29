@@ -52,6 +52,6 @@ To test, from another radio:
 
 1. Send `MECP/1/M16 P05 <lat>,<lon>` on a channel, using a position near you. A decoded line appears in that channel's conversation, plus a spot marker. There's no alarm, since it isn't a MAYDAY.
 2. Turn **MAYDAY alarm** on, then DM the radio `MECP/0/M01 <lat>,<lon>`. You get a decoded line, a red marker, and WearTAK's emergency alert.
-3. DM `MECP/0/D04`. The alert is cancelled and the marker leaves the map.
+3. Send `MECP/0/B03` on a channel under the same name. It isn't acted on: the alert stays, and the marker gets a note saying so.
+4. DM `MECP/0/D04`. The alert is cancelled and the marker leaves the map.
    - Optional: DM `MECP/0/M01` with no position from a radio that advertises one. The alert appears at that radio's advertised position, with no MECP marker. DM `MECP/0/B03` to cancel it.
-4. Send `MECP/0/B03` on a channel under the same name. It isn't acted on, and the marker gets a note saying so.

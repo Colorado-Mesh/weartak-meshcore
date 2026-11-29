@@ -147,7 +147,8 @@ class MeshCorePluginService : Service() {
      */
     private fun handle(item: MeshFeed.Item) {
         if (state != PluginLifecycleState.RUNNING) return
-        if (!item.keep) transport.deliver(item)
+        // A marker removed since it was made (an earlier job may have sent the removal) stays off.
+        if (!item.keep && !MeshTraffic.superseded(item)) transport.deliver(item)
         drainChats()
     }
 
