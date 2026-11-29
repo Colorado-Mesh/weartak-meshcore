@@ -131,8 +131,10 @@ class MeshFeed(
         if (mecp != null) {
             val contact = picture.contactFor(message)
             val sender = contact?.let { picture.displayName(it) } ?: message.senderPrefixHex.take(8)
-            // A direct message comes from a known key, so its sender is who it says.
-            onMecp(sender, "in a direct message", mecp.message, verified = contact != null)
+            // A direct message comes from a known key, so its sender is who it says, and an
+            // alert for a MAYDAY without a position can go where the contact last advertised.
+            val advertised = contact?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.let { it.latitude to it.longitude }
+            onMecp(sender, "in a direct message", mecp.message, verified = contact != null, advertised = advertised)
         }
     }
 
@@ -187,7 +189,11 @@ class MeshFeed(
 
     // --- MECP ------------------------------------------------------------------------------
 
-    private fun onMecp(sender: String, where: String, message: Mecp.Message, verified: Boolean) {
+    /**
+     * [advertised] is the sender's own advertised position, given only when a direct message
+     * shows who sent it; a channel's name could be anyone's, so its position isn't borrowed.
+     */
+    private fun onMecp(sender: String, where: String, message: Mecp.Message, verified: Boolean, advertised: Pair<Double, Double>? = null) {
         log("MECP from $sender $where: ${Mecp.describe(message)}")
         val now = clock()
         val beaconOff = BEACON_OFF in message.codes
@@ -215,12 +221,28 @@ class MeshFeed(
             }
             return
         }
-        val place = picture.putMecp(sender, where, message, now.epochSecond) ?: return
-        sendMecpMarker(place.uid)
-        // At the marker limit, the least serious marker goes.
-        removeGoneMecpMarkers()
-        if (message.severity == 0 && !message.isDrill && alarm) raiseAlert(place)
+        val place = picture.putMecp(sender, where, message, now.epochSecond)
+        if (place != null) {
+            sendMecpMarker(place.uid)
+            // At the marker limit, the least serious marker goes.
+            removeGoneMecpMarkers()
+        }
+        if (message.severity != 0 || message.isDrill || !alarm) return
+        // A MAYDAY without a position has no marker, but still raises the alert: at the sender's
+        // advertised position when a direct message shows who they are.
+        val alertPlace = place ?: advertised?.let { (lat, lon) ->
+            MeshPicture.MecpPlace("${MECP_PREFIX}NOPOS-${digest("$sender|${message.raw}")}", sender, lat, lon)
+        }
+        if (alertPlace != null) {
+            raiseAlert(alertPlace)
+        } else {
+            log("MECP: the MAYDAY from \"$sender\" $where has no position to put WearTAK's alert at; it shows in the chat only")
+        }
     }
+
+    private fun digest(text: String): String =
+        java.security.MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
+            .take(6).joinToString("") { "%02x".format(it) }
 
     private fun sendMecpMarker(uid: String) {
         picture.markers(clock().epochSecond).firstOrNull { it.uid == uid }?.let(::sendMarker)

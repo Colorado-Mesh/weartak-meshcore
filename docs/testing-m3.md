@@ -27,7 +27,7 @@ adb -s <watch> logcat -s MeshCorePlugin CEP-PluginManager CEP-PluginConnection C
 3. **A channel message.** Have someone send on Public (or send one from another radio). A conversation called **#Public** appears in WearTAK's chat, with the line as the mesh shows it (`Name: text`). Messages on other channels get their own conversations (`#emergency`, and so on).
 4. **A direct message.** Send the radio a DM from another companion. A conversation named after that node appears. If the node has a position, it's the same contact as its marker.
 5. **Messages waiting on the radio.** Send a DM while the plugin is off, then turn the plugin on. The DM arrives in WearTAK after start-up.
-6. **Markers stay.** Leave it for more than an hour, screen off. The markers stay on the map: the plugin sends them again every 15 minutes, timed by an alarm that also fires while the watch dozes, and the log shows `refreshing markers` each time. They'd go stale after 60 minutes, and WearTAK removes an item 5 minutes after it goes stale.
+6. **Markers stay.** Leave it for more than an hour, screen off. The markers stay on the map: the plugin sends them again about every 15 minutes, timed by an alarm that also fires while the watch dozes, and the log shows `refreshing markers` each time. Android may deliver that alarm late while the watch dozes, so a gap somewhat over 15 minutes isn't a failure; markers disappearing is. They'd go stale after 60 minutes, and WearTAK removes an item 5 minutes after it goes stale.
 
 Send the log either way. Lines like `WearTAK refused … code N` or `new transport session` are the interesting ones.
 
@@ -44,13 +44,14 @@ MECP messages are handled as in the bridge, through the same code:
 
 - **In the chat,** a MECP line shows decoded ("🆘 MAYDAY: Injury …"), with the code line below it.
 - **On the map,** a MECP message with a position becomes a spot marker in its severity's colour, with the decoded text in its details. MECP markers always show, beside the 50 nodes.
-- **Beacons (B01)** are one marker per sender. "I am OK" (B03) ends the beacon. **D04** ("disregard my last message") takes the sender's latest marker off the map.
+- **Beacons (B01)** are one marker per sender. "I am OK" (B03) ends the beacon. **D04** ("disregard my last message") takes the sender's latest marker off the map and cancels that marker's alert, if it had one. That isn't necessarily their MAYDAY: after a MAYDAY and then a later positioned message, D04 removes the later one and the MAYDAY alert stays. B03 cancels all of a sender's alerts.
 - **A cancel (B03 or D04) is acted on only from a direct message.** A channel shows only a name, which anyone can type, so a cancel there just adds a note to the marker.
-- **MAYDAY alarm.** With **MAYDAY alarm: On** on the plugin's radio screen, a real MAYDAY (severity 0, not a drill) also raises WearTAK's emergency alert, and the sender's B03 or D04 by DM cancels it. It's off by default, as in the bridge.
+- **MAYDAY alarm.** With **MAYDAY alarm: On** on the plugin's radio screen, a real MAYDAY (severity 0, not a drill) also raises WearTAK's emergency alert, and the sender's B03 or D04 by DM cancels it. A MAYDAY by DM with no position still raises the alert, at the sender's advertised position (no marker); one on a channel with no position shows in the chat only, since a channel can't show whose position to use. It's off by default, as in the bridge.
 
 To test, from another radio:
 
 1. Send `MECP/1/M16 P05 <lat>,<lon>` on a channel, using a position near you. A decoded line appears in that channel's conversation, plus a spot marker. There's no alarm, since it isn't a MAYDAY.
 2. Turn **MAYDAY alarm** on, then DM the radio `MECP/0/M01 <lat>,<lon>`. You get a decoded line, a red marker, and WearTAK's emergency alert.
 3. DM `MECP/0/D04`. The alert is cancelled and the marker leaves the map.
+   - Optional: DM `MECP/0/M01` with no position from a radio that advertises one. The alert appears at that radio's advertised position, with no MECP marker. DM `MECP/0/B03` to cancel it.
 4. Send `MECP/0/B03` on a channel under the same name. It isn't acted on, and the marker gets a note saying so.

@@ -31,6 +31,8 @@ object MarkerRefresh {
 
     fun stop(context: Context) {
         active = false
+        // The callback holds the stopped service; the next start installs a new one.
+        onRefresh = null
         context.getSystemService(AlarmManager::class.java)?.cancel(intent(context.applicationContext))
     }
 

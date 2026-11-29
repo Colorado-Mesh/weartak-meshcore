@@ -265,4 +265,27 @@ class MeshFeedTest {
         val cancel = sent.single { it.xml.contains("type=\"b-a-o-can\"") }
         assertTrue(cancel.xml.contains("uid=\"$alertUid\""))
     }
+
+    @Test
+    fun aDirectMaydayWithoutAPositionAlertsAtTheSendersAdvert() {
+        val mecp = mecpFeed(alarm = true)
+        val alice = key(7).take(12)
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/M01", now.epochSecond))
+        val alert = sent.single { it.xml.contains("type=\"b-a-o-tbl\"") }
+        assertTrue(alert.xml.contains("lat=\"39.900000\" lon=\"-105.100000\""))
+        // No position of its own, so no MECP marker.
+        assertTrue(sent.none { it.senderUid.startsWith("MECP-") && !it.xml.contains("b-a-o-tbl") })
+        sent.clear()
+        // Alice has no marker to forget, so her D04 cancels this alert.
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/D04", now.epochSecond + 60))
+        assertEquals(1, sent.count { it.xml.contains("type=\"b-a-o-can\"") })
+    }
+
+    @Test
+    fun aChannelMaydayWithoutAPositionDoesNotBorrowANodesPosition() {
+        val mecp = mecpFeed(alarm = true)
+        mecp.onChannelMessage(ChannelMessage(1, "Alice: MECP/0/M01", now.epochSecond))
+        assertTrue(sent.none { it.xml.contains("b-a-o-tbl") })
+        assertTrue(sent.any { it.keep && it.xml.contains("type=\"b-t-f\"") })
+    }
 }
