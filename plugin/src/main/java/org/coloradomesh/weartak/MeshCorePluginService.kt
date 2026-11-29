@@ -65,20 +65,13 @@ class MeshCorePluginService : Service() {
     /** Takes each item from [MeshTraffic] to WearTAK on [worker]; chat is already queued there. */
     private val sink: (MeshFeed.Item) -> Unit = { item -> submit { handle(item) } }
 
-    /** Sends the markers again before they go stale, and retries waiting chat. Main thread. */
-    private val refresh = object : Runnable {
-        override fun run() {
-            feed.refreshMarkers()
-            submit { drainChats() }
-            main.postDelayed(this, MeshFeed.REFRESH.toMillis())
-        }
-    }
 
     override fun onCreate() {
         super.onCreate()
         transport = MeshTransport()
         RadioLink.addListener(onLink)
         MeshTraffic.sink = sink
+        MeshTraffic.feed.alarm = Settings.mecpAlarm(this)
         Log.i(TAG, "created, version ${BuildConfig.VERSION_NAME}")
     }
 
@@ -122,8 +115,8 @@ class MeshCorePluginService : Service() {
         main.post {
             if (lifecycle != mine) return@post
             RadioLink.feed = feed
-            main.removeCallbacks(refresh)
-            main.postDelayed(refresh, MeshFeed.REFRESH.toMillis())
+            MarkerRefresh.onRefresh = { submit { drainChats() } }
+            MarkerRefresh.start(this)
             RadioLink.start(this)
             val now = RadioLink.state
             submit { reportRoute(now) }
@@ -135,7 +128,7 @@ class MeshCorePluginService : Service() {
         state = newState
         lifecycle++
         main.post {
-            main.removeCallbacks(refresh)
+            MarkerRefresh.stop(this)
             RadioLink.feed = null
             RadioLink.stop()
             feed.reset()
@@ -154,7 +147,8 @@ class MeshCorePluginService : Service() {
      */
     private fun handle(item: MeshFeed.Item) {
         if (state != PluginLifecycleState.RUNNING) return
-        if (!item.chat) transport.deliver(item)
+        // A marker removed since it was made (an earlier job may have sent the removal) stays off.
+        if (!item.keep && !MeshTraffic.superseded(item)) transport.deliver(item)
         drainChats()
     }
 

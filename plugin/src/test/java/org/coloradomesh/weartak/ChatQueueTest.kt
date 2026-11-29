@@ -7,7 +7,7 @@ import org.junit.Test
 
 class ChatQueueTest {
     private val logs = ArrayList<String>()
-    private fun item(n: Int) = MeshFeed.Item("m$n", "MESHCORE-CH-0", "#Public", "<event/>", chat = true)
+    private fun item(n: Int) = MeshFeed.Item("m$n", "MESHCORE-CH-0", "#Public", "<event/>", keep = true)
 
     @Test
     fun linesStayUntilWearTakTakesThem() {
@@ -55,5 +55,28 @@ class ChatQueueTest {
         assertEquals(Outcome.WAIT, ChatQueue.outcomeOf(TransportResultCode.UNAVAILABLE))
         assertEquals(Outcome.WAIT, ChatQueue.outcomeOf(TransportResultCode.INACTIVE_SESSION))
         assertEquals(Outcome.WAIT, ChatQueue.outcomeOf(null))
+    }
+
+    @Test
+    fun aNewMarkerDropsAQueuedRemovalOfTheSameUid() {
+        val queue = ChatQueue(log = { logs.add(it) })
+        queue.add(MeshFeed.Item("MECP-B-1-delete-1", "MECP-B-1", null, "<event/>", keep = true, delete = true))
+        queue.add(MeshFeed.Item("MECP-B-2-delete-1", "MECP-B-2", null, "<event/>", keep = true, delete = true))
+        queue.add(item(1))
+        queue.dropDeletesFor("MECP-B-1")
+        val left = ArrayList<String>()
+        queue.drain { left.add(it.messageId); Outcome.DONE }
+        assertEquals(listOf("MECP-B-2-delete-1", "m1"), left)
+    }
+
+    @Test
+    fun aCancelTakesItsStillQueuedAlertOut() {
+        val queue = ChatQueue(log = { logs.add(it) })
+        queue.add(MeshFeed.Item("MECP-ALERT-1.1", "MESHCORE-N-1", "Alice", "<alert/>", keep = true, alertUid = "MECP-ALERT-1"))
+        queue.add(item(1))
+        queue.add(MeshFeed.Item("MECP-ALERT-1-cancel-2", "MECP-ALERT-1", "Alice", "<cancel/>", keep = true, cancels = "MECP-ALERT-1"))
+        val left = ArrayList<String>()
+        queue.drain { left.add(it.messageId); Outcome.DONE }
+        assertEquals(listOf("m1", "MECP-ALERT-1-cancel-2"), left)
     }
 }

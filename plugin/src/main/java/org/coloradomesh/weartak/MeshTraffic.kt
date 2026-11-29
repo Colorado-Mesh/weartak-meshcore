@@ -19,16 +19,24 @@ object MeshTraffic {
 
     private val chats = ChatQueue(log = { Log.w(TAG, it) })
 
+    /** Under the [chats] lock, like the queue. */
+    private val order = MarkerOrder()
+
     /** The running service's way into WearTAK, or null when there's none. */
     @Volatile var sink: ((MeshFeed.Item) -> Unit)? = null
 
     val feed = MeshFeed(
-        send = { item ->
-            if (item.chat) synchronized(chats) { chats.add(item) }
+        send = { made ->
+            val item = synchronized(chats) {
+                order.stamp(made).also { if (it.keep) chats.add(it) else chats.dropDeletesFor(it.senderUid) }
+            }
             sink?.invoke(item)
         },
         log = { Log.w(TAG, it) },
     )
+
+    /** Whether a marker was removed after it was made, so sending it would put it back. */
+    fun superseded(item: MeshFeed.Item): Boolean = synchronized(chats) { order.superseded(item) }
 
     /** Offers WearTAK the queued chat, oldest first, until a line has to wait. */
     fun drainChats(deliver: (MeshFeed.Item) -> ChatQueue.Outcome) {

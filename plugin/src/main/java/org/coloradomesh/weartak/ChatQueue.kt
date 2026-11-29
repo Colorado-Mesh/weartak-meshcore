@@ -31,11 +31,24 @@ class ChatQueue(private val max: Int = MAX_QUEUED, private val log: (String) -> 
     val size: Int get() = items.size
 
     fun add(item: MeshFeed.Item) {
+        // A cancelled alert that WearTAK hasn't taken yet isn't sent at all. The cancel still is,
+        // since an earlier copy of that alert may already be in WearTAK.
+        item.cancels?.let { uid ->
+            if (items.removeAll { it.alertUid == uid }) log("alert $uid was cancelled before WearTAK took it; not sent")
+        }
         items.addLast(item)
         while (items.size > max) {
             val dropped = items.removeFirst()
             log("chat queue full; dropped ${dropped.messageId} from ${dropped.senderCallsign}")
         }
+    }
+
+    /**
+     * A new marker [uid] is on its way, so a queued removal of the old one with that uid must not
+     * follow it and take the new one off the map. The new marker replaces the old one anyway.
+     */
+    fun dropDeletesFor(uid: String) {
+        if (items.removeAll { it.delete && it.senderUid == uid }) log("a new marker $uid replaces its queued removal")
     }
 
     /**
