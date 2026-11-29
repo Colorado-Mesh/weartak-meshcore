@@ -51,6 +51,17 @@ class MeshFeed(
     private val log: (String) -> Unit = {},
 ) {
     /**
+     * Where conversation titles are kept beyond the plugin's process, so a note can still go in a
+     * conversation WearTAK made before a restart. Set once, before any traffic.
+     */
+    interface Names {
+        fun get(uid: String): String?
+        fun put(uid: String, callsign: String)
+    }
+
+    @Volatile var names: Names? = null
+
+    /**
      * One CoT event for WearTAK, with the identity the transport reports it under. [keep] for one
      * that must not be lost (a message, an emergency alert or its cancel, a marker's removal); a
      * marker is sent again at the next refresh anyway.
@@ -86,7 +97,8 @@ class MeshFeed(
 
     /**
      * The conversations given to WearTAK, by uid, with the callsign each was titled with, so the
-     * plugin can post a note in one (M4) even while the radio is away. Kept through [reset].
+     * plugin can post a note in one (M4) even while the radio is away. Kept through [reset], and
+     * in [names] beyond the process.
      */
     private val conversations = LinkedHashMap<String, String>()
 
@@ -180,7 +192,10 @@ class MeshFeed(
      */
     @Synchronized
     fun note(uid: String, text: String) {
-        val callsign = conversations[uid] ?: return
+        val callsign = conversations[uid] ?: names?.get(uid) ?: run {
+            log("no title known for conversation $uid; note not posted: $text")
+            return
+        }
         val now = clock()
         val id = "note-${now.toEpochMilli()}-${++noteSequence}"
         deliverOrHold(ChatSpec(room = callsign, senderUid = uid, senderCallsign = callsign, text = text, messageId = id, sentAt = now))
@@ -362,7 +377,7 @@ class MeshFeed(
             is ChatSpec -> message
             else -> return
         }
-        conversations.remove(spec.senderUid)
+        if (conversations.remove(spec.senderUid) != spec.senderCallsign) names?.put(spec.senderUid, spec.senderCallsign)
         conversations[spec.senderUid] = spec.senderCallsign
         while (conversations.size > MAX_CONVERSATIONS) conversations.remove(conversations.keys.first())
         send(Item(spec.messageId, spec.senderUid, spec.senderCallsign, WearTakChat.direct(spec, to, clock()), keep = true))

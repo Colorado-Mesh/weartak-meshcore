@@ -366,4 +366,24 @@ class MeshFeedTest {
         feed.note("MESHCORE-CH-1", "Not sent")
         assertTrue(sent.isEmpty())
     }
+
+    @Test
+    fun aNoteFindsItsConversationAfterARestart() {
+        val stored = HashMap<String, String>()
+        val names = object : MeshFeed.Names {
+            override fun get(uid: String) = stored[uid]
+            override fun put(uid: String, callsign: String) { stored[uid] = callsign }
+        }
+        feed.names = names
+        startUp()
+        feed.setCallsign("WEAROS-1")
+        feed.onChannelMessage(ChannelMessage(0, "Bob: hello", now.epochSecond))
+        assertEquals("#Public", stored["MESHCORE-CH-0"])
+        // A new process: an empty feed, the same stored titles.
+        val later = ArrayList<MeshFeed.Item>()
+        val restarted = MeshFeed(send = { later.add(it) }, clock = { now }).also { it.names = names }
+        restarted.setCallsign("WEAROS-1")
+        restarted.note("MESHCORE-CH-0", "Not sent: the radio isn't connected.")
+        assertTrue(later.single().xml.contains("senderCallsign=\"#Public\""))
+    }
 }

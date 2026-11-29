@@ -72,12 +72,13 @@ class MeshCorePluginService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        transport = MeshTransport(MeshTraffic.outbox, resolve = { feed.target(it) })
+        transport = MeshTransport(MeshTraffic.outbox, resolve = { feed.target(it) }, onWorker = { task -> submit(task) })
         RadioLink.addListener(onLink)
         MeshTraffic.sink = sink
         MeshTraffic.reporter = transport::reportDelivery
         MeshTraffic.feed.alarm = Settings.mecpAlarm(this)
         MeshTraffic.sendToMesh = Settings.sendToMesh(this)
+        if (MeshTraffic.feed.names == null) MeshTraffic.feed.names = Settings.conversationNames(applicationContext)
         Log.i(TAG, "created, version ${BuildConfig.VERSION_NAME}")
     }
 

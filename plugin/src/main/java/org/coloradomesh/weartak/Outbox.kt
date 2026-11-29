@@ -23,6 +23,8 @@ import com.weartak.plugin.sdk.transport.TransportResultCode
  *
  * Thread-safe. The radio is never called with the outbox's lock held: the radio's client calls
  * back into the outbox holding its own lock, so holding both the other way round could deadlock.
+ * Stages are numbered and handed to [report] under the lock, so they arrive in order; [report]
+ * must only queue them, without calling back.
  * Plain Kotlin, so it's tested without a device.
  */
 class Outbox(
@@ -81,6 +83,9 @@ class Outbox(
     private val channelSends = ArrayList<Pending>()
     private val directSends = HashMap<Long, Pending>()
 
+    /** Direct messages being handed to the radio, not yet filed under their id. */
+    private val handingOver = HashSet<Pending>()
+
     /** Direct results that came before [send] had filed their id, by id. */
     private val early = LinkedHashMap<Long, DirectOutcomeKind>()
 
@@ -124,25 +129,44 @@ class Outbox(
                 if (radio.sendChannel(target.index, text)) {
                     log("reply to ${target.label}: given to the radio")
                     Answer(TransportResultCode.ACCEPTED)
-                } else {
-                    synchronized(lock) { channelSends.remove(message) }
+                } else if (synchronized(lock) { channelSends.remove(message) }) {
                     note(target.uid, "Not sent: the radio isn't connected.")
                     Answer(TransportResultCode.UNAVAILABLE, "Radio not connected")
+                } else {
+                    // The link closed meanwhile, and linkClosed() has failed it.
+                    Answer(TransportResultCode.ACCEPTED)
                 }
             }
             is Target.Direct -> {
-                val id = radio.sendDirect(target.publicKeyHex, text) ?: run {
-                    note(target.uid, "Not sent: the radio is busy or still starting. Try again shortly.")
-                    return Answer(TransportResultCode.UNAVAILABLE, "Radio busy")
+                // Noted as on its way, so a link that closes before it's filed still fails it.
+                synchronized(lock) { handingOver.add(message) }
+                val id = radio.sendDirect(target.publicKeyHex, text)
+                val filed = synchronized(lock) {
+                    if (!handingOver.remove(message)) {
+                        // The link closed meanwhile: linkClosed() has failed it.
+                        null
+                    } else if (id == null) {
+                        false
+                    } else {
+                        directSends[id] = message
+                        // QUEUED is numbered and reported here, before any result can finish it.
+                        advanceLocked(message, TransportDeliveryStage.QUEUED)
+                        true
+                    }
                 }
-                val already = synchronized(lock) {
-                    directSends[id] = message
-                    early.remove(id)
+                when (filed) {
+                    null -> Answer(TransportResultCode.ACCEPTED)
+                    false -> {
+                        note(target.uid, "Not sent: the radio is busy or still starting. Try again shortly.")
+                        Answer(TransportResultCode.UNAVAILABLE, "Radio busy")
+                    }
+                    true -> {
+                        log("reply to ${target.label}: given to the radio, waiting for an acknowledgement")
+                        val already = synchronized(lock) { early.remove(id) }
+                        if (already != null) onDirectResult(id!!, already)
+                        Answer(TransportResultCode.ACCEPTED)
+                    }
                 }
-                log("reply to ${target.label}: given to the radio, waiting for an acknowledgement")
-                advance(message, TransportDeliveryStage.QUEUED)
-                if (already != null) onDirectResult(id, already)
-                Answer(TransportResultCode.ACCEPTED)
             }
         }
     }
@@ -205,9 +229,10 @@ class Outbox(
     fun linkClosed() {
         val (channels, directs) = synchronized(lock) {
             val c = channelSends.toList()
-            val d = directSends.values.toList()
+            val d = directSends.values.toList() + handingOver
             channelSends.clear()
             directSends.clear()
+            handingOver.clear()
             early.clear()
             c to d
         }
@@ -223,12 +248,14 @@ class Outbox(
     }
 
     private fun advance(message: Pending, stage: Int, errorCode: String? = null, detail: String? = null) {
-        val delivery = synchronized(lock) {
-            if (!message.reporting) return
-            message.sequence++
-            Delivery(message.session, message.messageId, message.sequence, stage, errorCode, detail)
-        }
-        report(delivery)
+        synchronized(lock) { advanceLocked(message, stage, errorCode, detail) }
+    }
+
+    /** Numbers the next stage and reports it, holding [lock], so stages go out in order. */
+    private fun advanceLocked(message: Pending, stage: Int, errorCode: String? = null, detail: String? = null) {
+        if (!message.reporting) return
+        message.sequence++
+        report(Delivery(message.session, message.messageId, message.sequence, stage, errorCode, detail))
     }
 
     companion object {

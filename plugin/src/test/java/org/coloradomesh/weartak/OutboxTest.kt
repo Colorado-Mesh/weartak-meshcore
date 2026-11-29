@@ -25,8 +25,12 @@ class OutboxTest {
             return true
         }
 
+        /** Run inside sendDirect, before the id is returned. */
+        var onDirect: (() -> Unit)? = null
+
         override fun sendDirect(publicKeyHex: String, text: String): Long? {
             directSent.add(publicKeyHex to text)
+            onDirect?.invoke()
             return directId
         }
     }
@@ -171,5 +175,32 @@ class OutboxTest {
         outbox.onChannelResult(0, "two", accepted = true)
         assertEquals(setOf("m2"), reports.map { it.messageId }.toSet())
         assertEquals(1, outbox.pending)
+    }
+
+    @Test
+    fun aDirectSendCaughtByTheLinkClosingStillFails() {
+        // The link closes while the radio is being handed the message, before its id is filed.
+        radio.onDirect = { outbox.linkClosed() }
+        assertEquals(TransportResultCode.ACCEPTED, send("m1", node.uid, "hi").code)
+        assertEquals(0, outbox.pending)
+        assertEquals(listOf(TransportDeliveryStage.FAILED), reports.map { it.stage })
+        assertEquals("link_lost", reports.single().errorCode)
+        assertEquals(1, notes.size)
+    }
+
+    @Test
+    fun aChannelSendCaughtByTheLinkClosingIsNotedOnce() {
+        radio.onChannel = { _, _ -> outbox.linkClosed(); radio.linked = false }
+        send("m1", channel.uid, "hello")
+        assertEquals(1, notes.size)
+        assertEquals(0, outbox.pending)
+    }
+
+    @Test
+    fun queuedAlwaysComesFirst() {
+        outbox.onDirectResult(1L, DirectOutcomeKind.UNCONFIRMED)
+        send("m1", node.uid, "hi")
+        assertEquals(listOf(TransportDeliveryStage.QUEUED, TransportDeliveryStage.FAILED), reports.map { it.stage })
+        assertEquals(listOf(1L, 2L), reports.map { it.sequence })
     }
 }

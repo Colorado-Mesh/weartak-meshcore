@@ -2,6 +2,7 @@ package org.coloradomesh.weartak
 
 import android.util.Log
 import com.weartak.plugin.sdk.transport.TransportContract
+import com.weartak.plugin.sdk.transport.TransportDeliveryStage
 import com.weartak.plugin.sdk.transport.TransportPayloadKind
 import com.weartak.plugin.sdk.transport.TransportResultCode
 import com.weartak.plugin.sdk.transport.aidl.IPluginTransportCallbackV1
@@ -13,6 +14,7 @@ import com.weartak.plugin.sdk.transport.model.TransportResultParcel
 import com.weartak.plugin.sdk.transport.model.TransportSendRequestParcel
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -40,6 +42,8 @@ class MeshTransport(
     /** Where WearTAK's chat goes, and the channel or node for a conversation uid. */
     private val outbox: Outbox,
     private val resolve: (String) -> Outbox.Target?,
+    /** Runs a task on the thread that calls [register], [unregister] and [deliver]. */
+    private val onWorker: (() -> Unit) -> Unit,
 ) {
 
     /** A transport session and the host that issued it. */
@@ -143,8 +147,7 @@ class MeshTransport(
         when {
             current == null -> renew("no session")
             current.host !== host -> renew("session from another host")
-            // Replies waiting for an outcome report on this session: keep it while there's room.
-            used.get() >= SESSION_BUDGET && (outbox.pending == 0 || used.get() >= HARD_BUDGET) -> renew("session nearly full")
+            else -> renewIfFull()
         }
         var code = receive(host, item) ?: return null
         if (code == TransportResultCode.LIMIT_EXCEEDED || code == TransportResultCode.INACTIVE_SESSION) {
@@ -182,6 +185,36 @@ class MeshTransport(
             Log.w(TAG, "receiveMessage failed", e)
             null
         }
+    }
+
+    /**
+     * Registers a new session once this one is nearly full. Replies waiting for an outcome report
+     * on this session, so it's kept while there's room, and stages already queued for WearTAK go
+     * first. On the worker.
+     */
+    private fun renewIfFull() {
+        if (session == null || used.get() < SESSION_BUDGET) return
+        if (outbox.pending > 0 && used.get() < HARD_BUDGET) return
+        flushReports()
+        renew("session nearly full")
+    }
+
+    /** Waits briefly for the delivery stages already queued to reach WearTAK. */
+    private fun flushReports() {
+        try {
+            reports.submit {}.get(FLUSH_WAIT_MS, TimeUnit.MILLISECONDS)
+        } catch (e: Exception) {
+            Log.d(TAG, "delivery stages not all reported before renewal ($e)")
+        }
+    }
+
+    /**
+     * Checks for renewal on the worker. Outgoing chat fills the session too, so this follows each
+     * reply and each reply's last stage: a conversation with no incoming traffic must not fill the
+     * session until WearTAK refuses replies before the plugin hears of them.
+     */
+    private fun checkRenewal() {
+        if (used.get() >= SESSION_BUDGET) onWorker { renewIfFull() }
     }
 
     /** Closes the current session, if any, and registers a new one with WearTAK. */
@@ -222,6 +255,8 @@ class MeshTransport(
         } catch (e: Exception) {
             Log.w(TAG, "reportDelivery failed", e)
         }
+        // A last stage may have been what kept a full session open.
+        if (delivery.stage >= TransportDeliveryStage.CHANNEL_DELIVERED) checkRenewal()
     }
 
     /** Stops reporting; for when the plugin service ends. */
@@ -233,6 +268,15 @@ class MeshTransport(
         // WearTAK admitted this message on its session before calling, whatever the answer.
         override fun sendMessage(request: TransportSendRequestParcel): TransportResultParcel {
             used.incrementAndGet()
+            // Afterwards, so a renewal can't close the session under a reply being taken.
+            try {
+                return take(request)
+            } finally {
+                checkRenewal()
+            }
+        }
+
+        private fun take(request: TransportSendRequestParcel): TransportResultParcel {
             val message = request.message
             if (session?.id != request.sessionId) {
                 return TransportResultParcel(TransportResultCode.INACTIVE_SESSION, request.sessionId, "Not the current session")
@@ -267,6 +311,8 @@ class MeshTransport(
 
         /** A new session before WearTAK's per-session limit, leaving room for outgoing chat. */
         const val SESSION_BUDGET = TransportContract.MAX_SESSION_MESSAGES - 32
+
+        private const val FLUSH_WAIT_MS = 2_000L
 
         /** Past this a new session is registered even with replies waiting for their outcome. */
         const val HARD_BUDGET = TransportContract.MAX_SESSION_MESSAGES - 8
