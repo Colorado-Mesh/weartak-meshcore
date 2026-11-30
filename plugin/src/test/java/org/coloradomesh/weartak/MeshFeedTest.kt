@@ -332,4 +332,79 @@ class MeshFeedTest {
         val cancel = sent.single { it.xml.contains("type=\"b-a-o-can\"") }
         assertEquals(alert.alertUid, cancel.cancels)
     }
+
+    @Test
+    fun aReplyFindsItsChannelOrNode() {
+        startUp(node(4, "Alice", 39.9, -105.1, type = Contact.TYPE_COMPANION))
+        val channel = feed.target("MESHCORE-CH-1") as Outbox.Target.Channel
+        assertEquals(1, channel.index)
+        // As the bridge: room for the radio's "W0RMT-T1n: " in front, and at most 133 bytes.
+        assertEquals(minOf(160 - "W0RMT-T1n".length - 3, 133), channel.maxBytes)
+        val direct = feed.target("MESHCORE-${key(4).take(16)}") as Outbox.Target.Direct
+        assertEquals(key(4), direct.publicKeyHex)
+        assertEquals("Alice", direct.label)
+        assertEquals(160, direct.maxBytes)
+        assertEquals(null, feed.target("MESHCORE-CH-7"))
+    }
+
+    @Test
+    fun aNoteGoesInAConversationWearTakAlreadyHas() {
+        startUp()
+        feed.setCallsign("WEAROS-1")
+        feed.onReady()
+        feed.onChannelMessage(ChannelMessage(0, "Bob: hello", now.epochSecond))
+        sent.clear()
+        feed.note("MESHCORE-CH-0", "Not sent: too long")
+        val note = sent.single()
+        assertEquals("MESHCORE-CH-0", note.senderUid)
+        assertTrue(note.keep)
+        assertTrue(note.xml.contains("id=\"MESHCORE-CH-0\""))
+        assertTrue(note.xml.contains(">Not sent: too long</remarks>"))
+        assertTrue(note.xml.contains("to=\"WEAROS-1\""))
+        // Not one WearTAK was never given.
+        sent.clear()
+        feed.note("MESHCORE-CH-1", "Not sent")
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test
+    fun aNoteFindsItsConversationAfterARestart() {
+        val stored = HashMap<String, String>()
+        val names = object : MeshFeed.Names {
+            override fun get(uid: String) = stored[uid]
+            override fun put(uid: String, callsign: String) { stored[uid] = callsign }
+        }
+        feed.names = names
+        startUp()
+        feed.setCallsign("WEAROS-1")
+        feed.onChannelMessage(ChannelMessage(0, "Bob: hello", now.epochSecond))
+        assertEquals("#Public", stored["MESHCORE-CH-0"])
+        // A new process: an empty feed, the same stored titles.
+        val later = ArrayList<MeshFeed.Item>()
+        val restarted = MeshFeed(send = { later.add(it) }, clock = { now }).also { it.names = names }
+        restarted.setCallsign("WEAROS-1")
+        restarted.note("MESHCORE-CH-0", "Not sent: the radio isn't connected.")
+        assertTrue(later.single().xml.contains("senderCallsign=\"#Public\""))
+    }
+
+    @Test
+    fun mapTitlesLoseEmojiThatWearTakCouldCutInHalf() {
+        startUp()
+        feed.setCallsign("WEAROS-1")
+        feed.onReady()
+        sent.clear()
+        feed.onChannelMessage(ChannelMessage(1, "\uD83D\uDD25 W0RMT 02: MECP/3/M16 39.9766,-105.1474", now.epochSecond))
+        val marker = sent.single { it.senderUid.startsWith("MECP-") }
+        val title = Regex("""\bcallsign="([^"]*)"""").find(marker.xml)!!.groupValues[1]
+        assertTrue(title, title.none { Character.isSurrogate(it) })
+        assertTrue(title, title.endsWith("W0RMT 02"))
+        // The chat line keeps the emoji.
+        assertTrue(sent.single { it.keep }.xml.contains("\uD83D\uDD25 W0RMT 02"))
+    }
+
+    @Test
+    fun aTitleOfOnlyEmojiStillHasOne() {
+        assertEquals("<contact callsign=\"MeshCore\"/>", MeshFeed.mapSafe("<contact callsign=\"\uD83D\uDD25\uD83D\uDD25\"/>"))
+        assertEquals("<__chat senderCallsign=\"\uD83D\uDD25\"/>", MeshFeed.mapSafe("<__chat senderCallsign=\"\uD83D\uDD25\"/>"))
+    }
 }

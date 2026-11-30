@@ -6,6 +6,7 @@ import org.coloradomesh.meshcore.protocol.Contact
 import org.coloradomesh.meshcore.protocol.DirectMessage
 import org.coloradomesh.meshcore.protocol.Mecp
 import org.coloradomesh.meshcore.protocol.SelfInfo
+import org.coloradomesh.meshcore.tak.ChatSpec
 import org.coloradomesh.meshcore.tak.ClientIdentity
 import org.coloradomesh.meshcore.tak.CotEvents
 import org.coloradomesh.meshcore.tak.MarkerSpec
@@ -50,6 +51,17 @@ class MeshFeed(
     private val log: (String) -> Unit = {},
 ) {
     /**
+     * Where conversation titles are kept beyond the plugin's process, so a note can still go in a
+     * conversation WearTAK made before a restart. Set once, before any traffic.
+     */
+    interface Names {
+        fun get(uid: String): String?
+        fun put(uid: String, callsign: String)
+    }
+
+    @Volatile var names: Names? = null
+
+    /**
      * One CoT event for WearTAK, with the identity the transport reports it under. [keep] for one
      * that must not be lost (a message, an emergency alert or its cancel, a marker's removal); a
      * marker is sent again at the next refresh anyway.
@@ -82,6 +94,16 @@ class MeshFeed(
 
     /** Messages that came before the user's callsign was known, oldest first. */
     private val held = ArrayDeque<Any>()
+
+    /**
+     * The conversations given to WearTAK, by uid, with the callsign each was titled with, so the
+     * plugin can post a note in one (M4) even while the radio is away. Kept through [reset], and
+     * in [names] beyond the process.
+     */
+    private val conversations = LinkedHashMap<String, String>()
+
+    /** For notes' message ids, unique within a millisecond. */
+    private var noteSequence = 0
 
     /** MECP markers sent to WearTAK, so one gone from the picture can be taken off its map. */
     private val mecpOnMap = HashSet<String>()
@@ -150,6 +172,35 @@ class MeshFeed(
         }
     }
 
+    /**
+     * The channel or node a reply in the conversation [uid] goes to, or null when the radio
+     * doesn't have it (M4).
+     */
+    @Synchronized
+    fun target(uid: String): Outbox.Target? {
+        picture.channelFor(room = "", roomId = uid)?.let { channel ->
+            val label = conversations[uid] ?: channel.name
+            return Outbox.Target.Channel(uid, label, picture.maxTextBytes(), channel.index)
+        }
+        val node = picture.companionFor(uid) ?: return null
+        return Outbox.Target.Direct(uid, picture.displayName(node), picture.maxDirectTextBytes(), node.publicKeyHex)
+    }
+
+    /**
+     * Posts [text] in the conversation [uid] as if from its channel or node: how the plugin says a
+     * reply wasn't sent (M4). Nothing when WearTAK hasn't been given that conversation.
+     */
+    @Synchronized
+    fun note(uid: String, text: String) {
+        val callsign = conversations[uid] ?: names?.get(uid) ?: run {
+            log("no title known for conversation $uid; note not posted: $text")
+            return
+        }
+        val now = clock()
+        val id = "note-${now.toEpochMilli()}-${++noteSequence}"
+        deliverOrHold(ChatSpec(room = callsign, senderUid = uid, senderCallsign = callsign, text = text, messageId = id, sentAt = now))
+    }
+
     /** Sends every marker again, before the last ones go stale. Called every [REFRESH]. */
     @Synchronized
     fun refreshMarkers() {
@@ -195,7 +246,7 @@ class MeshFeed(
         // An MECP marker already lasts as long as its message does; a node's is refreshed.
         val mecp = marker.uid.startsWith(MECP_PREFIX)
         val xml = CotEvents.marker(if (mecp) marker else marker.copy(staleAfter = MARKER_STALE), now)
-        send(Item("${marker.uid}.${now.toEpochMilli()}", marker.uid, marker.callsign, xml))
+        send(Item("${marker.uid}.${now.toEpochMilli()}", marker.uid, marker.callsign, mapSafe(xml)))
         if (mecp) mecpOnMap.add(marker.uid)
     }
 
@@ -284,7 +335,7 @@ class MeshFeed(
         alerts.remove(uid)
         val about = picture.companionNamed(place.sender)?.let { picture.markerUid(it) } ?: place.uid
         val xml = CotEvents.emergencyAlert(uid, about, place.sender, place.latitude, place.longitude, now, ALERT_STALE)
-        send(Item("$uid.${now.toEpochMilli()}", about, place.sender, xml, keep = true, alertUid = uid))
+        send(Item("$uid.${now.toEpochMilli()}", about, place.sender, mapSafe(xml), keep = true, alertUid = uid))
         alerts[uid] = Raised(place, now)
         while (alerts.size > MAX_ALERTS) alerts.remove(alerts.keys.first())
         log("MECP: raised WearTAK's emergency alert for the MAYDAY from ${place.sender}")
@@ -294,7 +345,7 @@ class MeshFeed(
         val place = alerts.remove(uid)?.place ?: return
         val now = clock()
         val xml = CotEvents.emergencyCancel(uid, place.sender, place.latitude, place.longitude, now)
-        send(Item("$uid-cancel-${now.toEpochMilli()}", uid, place.sender, xml, keep = true, cancels = uid))
+        send(Item("$uid-cancel-${now.toEpochMilli()}", uid, place.sender, mapSafe(xml), keep = true, cancels = uid))
         log("MECP: cancelled WearTAK's emergency alert for ${place.sender}")
     }
 
@@ -323,12 +374,31 @@ class MeshFeed(
         val spec = when (message) {
             is ChannelMessage -> picture.chatLine(message, user) ?: return
             is DirectMessage -> picture.directLine(message, user)
+            is ChatSpec -> message
             else -> return
         }
+        if (conversations.remove(spec.senderUid) != spec.senderCallsign) names?.put(spec.senderUid, spec.senderCallsign)
+        conversations[spec.senderUid] = spec.senderCallsign
+        while (conversations.size > MAX_CONVERSATIONS) conversations.remove(conversations.keys.first())
         send(Item(spec.messageId, spec.senderUid, spec.senderCallsign, WearTakChat.direct(spec, to, clock()), keep = true))
     }
 
     companion object {
+        private val CALLSIGN = Regex("""\bcallsign="([^"]*)"""")
+        private val MAP_UNSAFE = Regex("""[\x{10000}-\x{10FFFF}\x{FE0E}\x{FE0F}\x{200D}]""")
+
+        /**
+         * [xml] with emoji outside Unicode's basic plane taken out of its map titles (callsign
+         * attributes). WearTAK shortens map titles by UTF-16 length (`ellipsizeMarkerTitle`), which
+         * can cut such an emoji in half, and MapLibre crashes WearTAK on the half ("wstring_convert:
+         * to_bytes error"). Chat keeps its emoji: only map titles are cut. Until WearTAK cuts safely.
+         */
+        internal fun mapSafe(xml: String): String = CALLSIGN.replace(xml) { match ->
+            val title = match.groupValues[1]
+            val safe = MAP_UNSAFE.replace(title, "").replace(Regex("""\s+"""), " ").trim()
+            "callsign=\"${safe.ifEmpty { "MeshCore" }}\""
+        }
+
         /** Put in marker remarks by MeshPicture ("linked through …"). */
         const val APP_NAME = "MeshCore for WearTAK"
 
@@ -342,6 +412,9 @@ class MeshFeed(
          */
         val MARKER_STALE: Duration = Duration.ofHours(2)
         val REFRESH: Duration = Duration.ofMinutes(15)
+
+        /** Conversations remembered for notes; past this the least recently used is forgotten. */
+        private const val MAX_CONVERSATIONS = 500
 
         /** Messages kept while waiting for the user's callsign. */
         const val MAX_HELD = 200

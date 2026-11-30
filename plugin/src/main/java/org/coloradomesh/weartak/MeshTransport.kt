@@ -2,25 +2,35 @@ package org.coloradomesh.weartak
 
 import android.util.Log
 import com.weartak.plugin.sdk.transport.TransportContract
+import com.weartak.plugin.sdk.transport.TransportDeliveryStage
 import com.weartak.plugin.sdk.transport.TransportPayloadKind
 import com.weartak.plugin.sdk.transport.TransportResultCode
 import com.weartak.plugin.sdk.transport.aidl.IPluginTransportCallbackV1
 import com.weartak.plugin.sdk.transport.aidl.IPluginTransportHostV1
 import com.weartak.plugin.sdk.transport.model.TransportCapabilitiesParcel
+import com.weartak.plugin.sdk.transport.model.TransportDeliveryParcel
 import com.weartak.plugin.sdk.transport.model.TransportMessageParcel
 import com.weartak.plugin.sdk.transport.model.TransportResultParcel
 import com.weartak.plugin.sdk.transport.model.TransportSendRequestParcel
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The plugin's transport-v1 registration with WearTAK, and the way mesh traffic reaches it.
  *
  * M3: [deliver] hands WearTAK one CoT event (a marker or a GeoChat) from the mesh. WearTAK takes it
- * in as it does CoT from a TAK server. Sending to the mesh is M4: for now anything WearTAK asks to
- * send is refused.
+ * in as it does CoT from a TAK server.
  *
- * WearTAK admits at most [TransportContract.MAX_SESSION_MESSAGES] messages per session and never
- * frees them, so before a session fills up ([SESSION_BUDGET]) the plugin closes it and registers a
- * new one. A delivery refused for a full session is retried once on a new session.
+ * M4: WearTAK hands the plugin chat typed in one of its conversations ([IPluginTransportCallbackV1.sendMessage]),
+ * which goes to [outbox]; the outbox's delivery stages go back to WearTAK with [reportDelivery].
+ *
+ * WearTAK admits at most [TransportContract.MAX_SESSION_MESSAGES] messages per session, both ways,
+ * and never frees them, so before a session fills up ([SESSION_BUDGET]) the plugin closes it and
+ * registers a new one, unless replies are still waiting for their outcome (their stages belong to
+ * the old session), up to a hard limit. A delivery refused for a full session is retried once on a
+ * new session.
  *
  * A session belongs to the WearTAK host that issued it. If WearTAK hands the plugin a new host
  * ([attach]), the old session is forgotten and the next delivery registers with the new host.
@@ -28,7 +38,13 @@ import com.weartak.plugin.sdk.transport.model.TransportSendRequestParcel
  * Call [register], [unregister] and [deliver] off WearTAK's Binder threads (the plugin service's
  * worker): they call into WearTAK and wait.
  */
-class MeshTransport {
+class MeshTransport(
+    /** Where WearTAK's chat goes, and the channel or node for a conversation uid. */
+    private val outbox: Outbox,
+    private val resolve: (String) -> Outbox.Target?,
+    /** Runs a task on the thread that calls [register], [unregister] and [deliver]. */
+    private val onWorker: (() -> Unit) -> Unit,
+) {
 
     /** A transport session and the host that issued it. */
     private class Session(val host: IPluginTransportHostV1, val id: String)
@@ -37,8 +53,11 @@ class MeshTransport {
     @Volatile private var host: IPluginTransportHostV1? = null
     @Volatile private var session: Session? = null
 
-    /** Messages WearTAK has admitted on this session. Only touched on the worker. */
-    private var used = 0
+    /** Messages WearTAK has admitted on this session, both ways. */
+    private val used = AtomicInteger()
+
+    /** Delivery stages go to WearTAK off the radio's and WearTAK's threads, in order. */
+    private val reports = Executors.newSingleThreadExecutor()
 
     val hasHost: Boolean get() = host != null
 
@@ -60,7 +79,7 @@ class MeshTransport {
         }
         val capabilities = TransportCapabilitiesParcel(
             version = TransportContract.VERSION,
-            // M4 sends chat out; nothing else goes over LoRa.
+            // Chat goes out to the mesh; nothing else goes over LoRa, so WearTAK offers nothing else.
             outboundPayloadKinds = listOf(TransportPayloadKind.CHAT_UTF8),
             // Mesh traffic comes in as CoT: node markers, and chat as GeoChat built by WearTakChat.
             inboundPayloadKinds = listOf(TransportPayloadKind.COT_XML_UTF8),
@@ -68,14 +87,16 @@ class MeshTransport {
             // WearTAK, keyed by the sender's uid (see WearTakChat). WearTAK uses the first channel.
             channelIds = listOf(CHANNEL_ID),
             // One limit covers both directions, and a CoT event is a few hundred bytes to a couple
-            // of kilobytes. Outgoing chat is held to what a MeshCore message fits in M4.
+            // of kilobytes. Outgoing chat is held to what a MeshCore message fits by the outbox.
             maxPayloadBytes = MAX_PAYLOAD_BYTES,
             maxPendingMessages = 8,
             // WearTAK refuses incoming messages from a transport that isn't available. The plugin
             // only has traffic while its radio link is up.
             runtimeAvailable = true,
+            // A direct message's acknowledgement comes from the node's radio: a device receipt.
+            // MeshCore has no receipt from the person, so CHANNEL_DELIVERED is the last stage.
             deviceReceipts = true,
-            recipientReceipts = true,
+            recipientReceipts = false,
         )
         val result = try {
             host.registerTransport(capabilities, callback)
@@ -91,7 +112,7 @@ class MeshTransport {
                 false
             } else {
                 session = id?.let { Session(host, it) }
-                used = 0
+                used.set(0)
                 true
             }
         }
@@ -126,7 +147,7 @@ class MeshTransport {
         when {
             current == null -> renew("no session")
             current.host !== host -> renew("session from another host")
-            used >= SESSION_BUDGET -> renew("session nearly full")
+            else -> renewIfFull()
         }
         var code = receive(host, item) ?: return null
         if (code == TransportResultCode.LIMIT_EXCEEDED || code == TransportResultCode.INACTIVE_SESSION) {
@@ -136,7 +157,7 @@ class MeshTransport {
             code = receive(host, item) ?: return null
         }
         when (code) {
-            TransportResultCode.ACCEPTED -> used++
+            TransportResultCode.ACCEPTED -> used.incrementAndGet()
             // A chat line already given to WearTAK, sent again: fine.
             TransportResultCode.DUPLICATE -> Unit
             else -> Log.w(TAG, "WearTAK refused ${item.messageId}: code $code")
@@ -166,25 +187,114 @@ class MeshTransport {
         }
     }
 
+    /**
+     * Registers a new session once this one is nearly full. Replies waiting for an outcome report
+     * on this session, so it's kept while there's room, and stages already queued for WearTAK go
+     * first. On the worker.
+     */
+    private fun renewIfFull() {
+        if (session == null || used.get() < SESSION_BUDGET) return
+        if (outbox.pending > 0 && used.get() < HARD_BUDGET) return
+        flushReports()
+        renew("session nearly full")
+    }
+
+    /** Waits briefly for the delivery stages already queued to reach WearTAK. */
+    private fun flushReports() {
+        try {
+            reports.submit {}.get(FLUSH_WAIT_MS, TimeUnit.MILLISECONDS)
+        } catch (e: Exception) {
+            Log.d(TAG, "delivery stages not all reported before renewal ($e)")
+        }
+    }
+
+    /**
+     * Checks for renewal on the worker. Outgoing chat fills the session too, so this follows each
+     * reply and each reply's last stage: a conversation with no incoming traffic must not fill the
+     * session until WearTAK refuses replies before the plugin hears of them.
+     */
+    private fun checkRenewal() {
+        if (used.get() >= SESSION_BUDGET) onWorker { renewIfFull() }
+    }
+
     /** Closes the current session, if any, and registers a new one with WearTAK. */
     private fun renew(why: String) {
-        Log.i(TAG, "new transport session ($why, $used used)")
+        Log.i(TAG, "new transport session ($why, ${used.get()} used)")
         unregister()
         register()
     }
 
+    /** Hands WearTAK one delivery stage of a reply, in order, off the calling thread. */
+    fun reportDelivery(delivery: Outbox.Delivery) {
+        try {
+            reports.execute { sendReport(delivery) }
+        } catch (e: RejectedExecutionException) {
+            Log.d(TAG, "transport closed; stage ${delivery.stage} of ${delivery.messageId} not reported")
+        }
+    }
+
+    private fun sendReport(delivery: Outbox.Delivery) {
+        // Stages belong to the session the reply came on: after a renewal WearTAK takes no more.
+        val current = session?.takeIf { it.id == delivery.session } ?: run {
+            Log.d(TAG, "stage ${delivery.stage} of ${delivery.messageId}: its session has ended; not reported")
+            return
+        }
+        val parcel = TransportDeliveryParcel(
+            messageId = delivery.messageId,
+            channelId = CHANNEL_ID,
+            sequence = delivery.sequence,
+            stage = delivery.stage,
+            errorCode = delivery.errorCode,
+            detail = delivery.detail?.let { clip(it, TransportContract.MAX_DETAIL_BYTES) },
+        )
+        try {
+            val result = current.host.reportDelivery(current.id, parcel)
+            if (result.code != TransportResultCode.ACCEPTED) {
+                Log.d(TAG, "reportDelivery ${delivery.messageId} stage ${delivery.stage}: code ${result.code}, ${result.detail ?: "no detail"}")
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "reportDelivery failed", e)
+        }
+        // A last stage may have been what kept a full session open.
+        if (delivery.stage >= TransportDeliveryStage.CHANNEL_DELIVERED) checkRenewal()
+    }
+
+    /** Stops reporting; for when the plugin service ends. */
+    fun close() {
+        reports.shutdown()
+    }
+
     private val callback = object : IPluginTransportCallbackV1.Stub() {
+        // WearTAK admitted this message on its session before calling, whatever the answer.
         override fun sendMessage(request: TransportSendRequestParcel): TransportResultParcel {
-            Log.i(
-                TAG,
-                "WearTAK asked to send message ${request.message.messageId} on ${request.channelId} " +
-                    "(kind ${request.message.payloadKind}, ${request.message.payload.size} bytes); no radio yet",
-            )
-            return TransportResultParcel(TransportResultCode.UNAVAILABLE, request.sessionId, "No radio connected")
+            used.incrementAndGet()
+            // Afterwards, so a renewal can't close the session under a reply being taken.
+            try {
+                return take(request)
+            } finally {
+                checkRenewal()
+            }
+        }
+
+        private fun take(request: TransportSendRequestParcel): TransportResultParcel {
+            val message = request.message
+            if (session?.id != request.sessionId) {
+                return TransportResultParcel(TransportResultCode.INACTIVE_SESSION, request.sessionId, "Not the current session")
+            }
+            if (message.payloadKind != TransportPayloadKind.CHAT_UTF8) {
+                return TransportResultParcel(TransportResultCode.UNSUPPORTED, request.sessionId, "Only chat goes to the mesh")
+            }
+            val text = message.payload.toString(Charsets.UTF_8).trim()
+            if (text.isEmpty()) {
+                return TransportResultParcel(TransportResultCode.INVALID_REQUEST, request.sessionId, "Empty message")
+            }
+            val answer = outbox.send(request.sessionId, message.messageId, message.recipientUid, text, resolve)
+            Log.i(TAG, "WearTAK chat ${message.messageId} to ${message.recipientUid}: code ${answer.code}${answer.detail?.let { ", $it" } ?: ""}")
+            return TransportResultParcel(answer.code, request.sessionId, answer.detail)
         }
 
         override fun cancelMessage(sessionId: String, messageId: String) =
-            TransportResultParcel(TransportResultCode.UNKNOWN_MESSAGE, sessionId)
+            TransportResultParcel(outbox.cancel(messageId), sessionId)
 
         override fun onSessionClosed(sessionId: String, reason: Int) {
             Log.i(TAG, "transport session $sessionId closed by WearTAK, reason $reason")
@@ -199,7 +309,21 @@ class MeshTransport {
         /** Room for a marker or a GeoChat event, well within WearTAK's 48 KB. */
         const val MAX_PAYLOAD_BYTES = 8 * 1024
 
-        /** A new session before WearTAK's per-session limit, leaving room for M4's outgoing chat. */
+        /** A new session before WearTAK's per-session limit, leaving room for outgoing chat. */
         const val SESSION_BUDGET = TransportContract.MAX_SESSION_MESSAGES - 32
+
+        private const val FLUSH_WAIT_MS = 2_000L
+
+        /** Past this a new session is registered even with replies waiting for their outcome. */
+        const val HARD_BUDGET = TransportContract.MAX_SESSION_MESSAGES - 8
+
+        /** [text] cut to at most [max] UTF-8 bytes, on a character boundary. */
+        internal fun clip(text: String, max: Int): String {
+            if (text.toByteArray(Charsets.UTF_8).size <= max) return text
+            var end = text.length
+            while (end > 0 && text.substring(0, end).toByteArray(Charsets.UTF_8).size > max) end--
+            if (end > 0 && Character.isHighSurrogate(text[end - 1])) end--
+            return text.substring(0, end)
+        }
     }
 }

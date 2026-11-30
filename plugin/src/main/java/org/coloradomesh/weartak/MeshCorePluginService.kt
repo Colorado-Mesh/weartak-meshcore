@@ -19,6 +19,8 @@ import com.weartak.plugin.sdk.model.PluginLifecycleState
 import com.weartak.plugin.sdk.model.PluginMainUiSchemaParcel
 import com.weartak.plugin.sdk.model.PluginStatusParcel
 import com.weartak.plugin.sdk.model.SettingsApplyResultParcel
+import com.weartak.plugin.sdk.model.SettingsFieldParcel
+import com.weartak.plugin.sdk.model.SettingsFieldTypes
 import com.weartak.plugin.sdk.model.SettingsSchemaParcel
 import com.weartak.plugin.sdk.routestatus.PluginRouteStatusReporter
 import com.weartak.plugin.sdk.transport.TransportHostSupport
@@ -33,7 +35,9 @@ import java.util.concurrent.RejectedExecutionException
  * plugin, keeps the link to the chosen radio ([RadioLink]), passes what the radio reports to
  * WearTAK as CoT ([MeshFeed], M3), and reports how the link stands as the "MeshCore radio"
  * route: Connecting, Connected, or Disconnected with the reason. WearTAK's home connection icon shows the route once it is Connecting or
- * Connected. Everything is logged under the tag "MeshCorePlugin".
+ * Connected. Replies typed in WearTAK go to the mesh through the transport ([Outbox], M4), while
+ * the plugin's "Send to the mesh" setting ([SEND_TO_MESH], WearTAK's Network Preferences switch) is
+ * on. Everything is logged under the tag "MeshCorePlugin".
  *
  * WearTAK calls these methods on Binder threads and waits for each to return, so anything that
  * calls back into WearTAK (transport registration, route status) runs on [worker] instead, and
@@ -68,10 +72,13 @@ class MeshCorePluginService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        transport = MeshTransport()
+        transport = MeshTransport(MeshTraffic.outbox, resolve = { feed.target(it) }, onWorker = { task -> submit(task) })
         RadioLink.addListener(onLink)
         MeshTraffic.sink = sink
+        MeshTraffic.reporter = transport::reportDelivery
         MeshTraffic.feed.alarm = Settings.mecpAlarm(this)
+        MeshTraffic.sendToMesh = Settings.sendToMesh(this)
+        if (MeshTraffic.feed.names == null) MeshTraffic.feed.names = Settings.conversationNames(applicationContext)
         Log.i(TAG, "created, version ${BuildConfig.VERSION_NAME}")
     }
 
@@ -82,9 +89,11 @@ class MeshCorePluginService : Service() {
 
     override fun onDestroy() {
         if (MeshTraffic.sink === sink) MeshTraffic.sink = null
+        MeshTraffic.reporter = null
         RadioLink.removeListener(onLink)
         stopEverything(PluginLifecycleState.SHUTDOWN)
         worker.shutdown()
+        transport.close()
         super.onDestroy()
     }
 
@@ -200,7 +209,9 @@ class MeshCorePluginService : Service() {
 
         // The radio screen is the plugin's own launcher activity, which WearTAK opens when its
         // Plugins row is tapped.
-        override fun getCapabilities() = PluginCapabilitiesParcel(externalMainActivity = true)
+        // Hosted settings: WearTAK loads the settings schema only from a plugin that offers them,
+        // and its Network Preferences switch is the schema's forwardOutboundCot toggle.
+        override fun getCapabilities() = PluginCapabilitiesParcel(externalMainActivity = true, hostedSettingsUi = true)
 
         override fun getApiVersion(): Int = WearTakPluginV2Contract.CONTRACT_API_VERSION
 
@@ -240,11 +251,39 @@ class MeshCorePluginService : Service() {
         override fun registerHostCallback(callback: IWearTakHostCallback?) = Unit
         override fun unregisterHostCallback(callback: IWearTakHostCallback?) = Unit
 
-        override fun getSettingsSchema() = SettingsSchemaParcel(title = "MeshCore")
-        override fun getSettingsValues() = Bundle()
-        override fun applySettings(values: Bundle?) = Unit
-        override fun applySettingsWithResult(values: Bundle?, applyMode: Int) =
-            SettingsApplyResultParcel(success = true, applyMode = applyMode)
+        override fun getSettingsSchema() = SettingsSchemaParcel(
+            title = "MeshCore",
+            fields = listOf(
+                SettingsFieldParcel(
+                    fieldId = SEND_TO_MESH,
+                    label = "Send to the mesh",
+                    fieldType = SettingsFieldTypes.TOGGLE,
+                    defaultValueLiteral = "true",
+                    helpText = "Replies in MeshCore conversations go out on the radio.",
+                ),
+            ),
+        )
+
+        override fun getSettingsValues() = settingsValues()
+
+        override fun applySettings(values: Bundle?) {
+            applySettingsWithResult(values, 0)
+        }
+
+        override fun applySettingsWithResult(values: Bundle?, applyMode: Int): SettingsApplyResultParcel {
+            val before = Settings.sendToMesh(this@MeshCorePluginService)
+            if (values?.containsKey(SEND_TO_MESH) == true) {
+                val on = values.getBoolean(SEND_TO_MESH, true)
+                Settings.setSendToMesh(this@MeshCorePluginService, on)
+                Log.i(TAG, "send to the mesh: ${if (on) "on" else "off"}")
+            }
+            return SettingsApplyResultParcel(
+                success = true,
+                applyMode = applyMode,
+                values = settingsValues(),
+                anyValueChanged = Settings.sendToMesh(this@MeshCorePluginService) != before,
+            )
+        }
         // Mesh chat is addressed to the user's callsign (see WearTakChat).
         override fun onHostSettingsChanged(hostSettings: HostSettingsParcel?) {
             val callsign = hostSettings?.callsign.orEmpty()
@@ -257,7 +296,12 @@ class MeshCorePluginService : Service() {
         override fun invokeMainUiAction(actionId: String?, args: Bundle?) = Unit
     }
 
+    private fun settingsValues() = Bundle().apply { putBoolean(SEND_TO_MESH, Settings.sendToMesh(this@MeshCorePluginService)) }
+
     companion object {
+        /** WearTAK's Network Preferences switch for a plugin that sends traffic on (PluginCotEgress). */
+        const val SEND_TO_MESH = "forwardOutboundCot"
+
         const val TAG = "MeshCorePlugin"
         const val ROUTE_ID = "meshcore-radio"
         const val ROUTE_LABEL = "MeshCore radio"
