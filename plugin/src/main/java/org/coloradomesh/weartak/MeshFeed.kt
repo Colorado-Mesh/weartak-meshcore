@@ -365,7 +365,12 @@ class MeshFeed(
         val uid = alertUid(place)
         val now = clock()
         val earlier = alerts[uid]
-        if (earlier != null && Duration.between(earlier.at, now) < ALERT_STALE) return
+        if (earlier != null && Duration.between(earlier.at, now) < ALERT_STALE) {
+            // A beacon that repeats keeps one alert; its place follows the newest copy, so a later
+            // cancel is checked against the newest beacon.
+            alerts[uid] = Raised(place, earlier.at)
+            return
+        }
         alerts.remove(uid)
         // The sender's node by key when known; by name otherwise.
         val node = place.senderKey?.let { picture.contactByKey(it) } ?: picture.companionNamed(place.sender)
