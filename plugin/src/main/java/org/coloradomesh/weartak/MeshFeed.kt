@@ -154,7 +154,8 @@ class MeshFeed(
         if (mecp != null) {
             // The channel's name; the user's callsign isn't needed for that.
             val channel = picture.chatLine(message, ClientIdentity(USER_UID, ""))?.senderCallsign ?: "a channel"
-            onMecp(mecp.sender ?: "an unnamed sender", "on $channel", mecp.message, verified = false)
+            val sender = MeshPicture.MecpSender(mecp.sender ?: "an unnamed sender")
+            onMecp(sender, "on $channel", mecp.message, verified = false, sentAt = message.timestamp)
         }
     }
 
@@ -164,11 +165,13 @@ class MeshFeed(
         deliverOrHold(if (mecp == null) message else message.copy(text = mecpText(mecp)))
         if (mecp != null) {
             val contact = picture.contactFor(message)
-            val sender = contact?.let { picture.displayName(it) } ?: message.senderPrefixHex.take(8)
-            // A direct message comes from a known key, so its sender is who it says, and an
-            // alert for a MAYDAY without a position can go where the contact last advertised.
+            val name = contact?.let { picture.displayName(it) } ?: message.senderPrefixHex.take(8)
+            // A direct message comes from a known key, so its sender is who it says (and told apart
+            // from others of that name), and an alert for a MAYDAY without a position can go where
+            // the contact last advertised.
+            val sender = MeshPicture.MecpSender(name, contact?.publicKeyHex)
             val advertised = contact?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.let { it.latitude to it.longitude }
-            onMecp(sender, "in a direct message", mecp.message, verified = contact != null, advertised = advertised)
+            onMecp(sender, "in a direct message", mecp.message, verified = contact != null, sentAt = message.timestamp, advertised = advertised)
         }
     }
 
@@ -253,24 +256,39 @@ class MeshFeed(
     // --- MECP ------------------------------------------------------------------------------
 
     /**
-     * [advertised] is the sender's own advertised position, given only when a direct message
-     * shows who sent it; a channel's name could be anyone's, so its position isn't borrowed.
+     * [sender] carries the sender's public key when a direct message shows it, so markers and
+     * alerts of two contacts with one name stay apart ([MeshPicture.mecpSenderId]). [sentAt] is
+     * when they sent it, by their clock. [advertised] is the sender's own advertised position,
+     * given only when a direct message shows who sent it; a channel's name could be anyone's, so
+     * its position isn't borrowed.
      */
-    private fun onMecp(sender: String, where: String, message: Mecp.Message, verified: Boolean, advertised: Pair<Double, Double>? = null) {
-        log("MECP from $sender $where: ${Mecp.describe(message)}")
+    private fun onMecp(
+        sender: MeshPicture.MecpSender,
+        where: String,
+        message: Mecp.Message,
+        verified: Boolean,
+        sentAt: Long,
+        advertised: Pair<Double, Double>? = null,
+    ) {
+        val name = sender.name
+        log("MECP from $name $where: ${Mecp.describe(message)}")
         val now = clock()
+        val id = picture.mecpSenderId(sender)
+        // The identities this sender's cancels reach: their own, and their name's when they're the
+        // only contact with it (a beacon they posted on a channel).
+        val ids = picture.mecpSenderIds(sender)
         val beaconOff = BEACON_OFF in message.codes
         if (beaconOff || FORGET in message.codes) {
             if (!verified) {
                 val at = CLOCK.format(now)
                 val note = "$at UTC: \"${Mecp.describe(message)}\" sent $where under this name, which a channel does not verify; not acted on"
                 picture.noteOnMecp(sender, note, beaconFirst = beaconOff)?.let { sendMecpMarker(it.uid) }
-                log("MECP: a cancel from \"$sender\" $where is not acted on, since a channel can't show who sent it")
+                log("MECP: a cancel from \"$name\" $where is not acted on, since a channel can't show who sent it")
                 return
             }
             if (beaconOff) {
-                picture.endBeacon(sender, where, message, now.epochSecond)?.let { sendMecpMarker(it.uid) }
-                for ((uid, raised) in alerts.entries.toList()) if (raised.place.sender == sender) cancelAlert(uid)
+                for (ended in picture.endBeacon(sender, where, message, now.epochSecond, sentAt)) sendMecpMarker(ended.uid)
+                for ((uid, raised) in alerts.entries.toList()) if (reaches(raised, ids, sentAt, now)) cancelAlert(uid)
             } else {
                 // An expired marker isn't their last message any more: purge before choosing.
                 removeGoneMecpMarkers()
@@ -281,12 +299,17 @@ class MeshFeed(
                 } else {
                     // The picture forgot its markers (the link reset) but the alert is still up:
                     // "disregard my last message" cancels the sender's latest alert.
-                    alerts.entries.lastOrNull { it.value.place.sender == sender }?.let { cancelAlert(it.key) }
+                    alerts.entries.lastOrNull { reaches(it.value, ids, sentAt, now) }?.let { cancelAlert(it.key) }
                 }
             }
             return
         }
-        val place = picture.putMecp(sender, where, message, now.epochSecond)
+        if (picture.isLateBeacon(sender, message, sentAt, now.epochSecond)) {
+            // A copy of a beacon sent before the sender's "I am OK": it must not bring it back.
+            log("MECP: a beacon from \"$name\" $where was sent before their cancel or their latest beacon; ignored")
+            return
+        }
+        val place = picture.putMecp(sender, where, message, now.epochSecond, sentAt)
         if (place != null) {
             sendMecpMarker(place.uid)
             // At the marker limit, the least serious marker goes.
@@ -296,14 +319,25 @@ class MeshFeed(
         // A MAYDAY without a position has no marker, but still raises the alert: at the sender's
         // advertised position when a direct message shows who they are.
         val alertPlace = place ?: advertised?.let { (lat, lon) ->
-            MeshPicture.MecpPlace("${MECP_PREFIX}NOPOS-${digest("$sender|${message.raw}")}", sender, lat, lon)
+            MeshPicture.MecpPlace(
+                "${MECP_PREFIX}NOPOS-${digest("$id|${message.raw}")}", name, lat, lon, id, sender.publicKeyHex,
+                sentAt = sentAt, ahead = picture.isMecpTimeAhead(sentAt, now.epochSecond),
+            )
         }
         if (alertPlace != null) {
             raiseAlert(alertPlace)
         } else {
-            log("MECP: the MAYDAY from \"$sender\" $where has no position to put WearTAK's alert at; it shows in the chat only")
+            log("MECP: the MAYDAY from \"$name\" $where has no position to put WearTAK's alert at; it shows in the chat only")
         }
     }
+
+    /**
+     * Whether a cancel from the identities [ids], sent at [sentAt], reaches [raised]: it's from
+     * that sender, and not older than the MAYDAY the alert was raised for, so an "I am OK" heard
+     * late doesn't clear a newer MAYDAY's alert.
+     */
+    private fun reaches(raised: Raised, ids: Set<String>, sentAt: Long, now: Instant) =
+        raised.place.senderId in ids && picture.mecpCancelReaches(raised.place, sentAt, now.epochSecond)
 
     private fun digest(text: String): String =
         java.security.MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
@@ -333,7 +367,9 @@ class MeshFeed(
         val earlier = alerts[uid]
         if (earlier != null && Duration.between(earlier.at, now) < ALERT_STALE) return
         alerts.remove(uid)
-        val about = picture.companionNamed(place.sender)?.let { picture.markerUid(it) } ?: place.uid
+        // The sender's node by key when known; by name otherwise.
+        val node = place.senderKey?.let { picture.contactByKey(it) } ?: picture.companionNamed(place.sender)
+        val about = node?.let { picture.markerUid(it) } ?: place.uid
         val xml = CotEvents.emergencyAlert(uid, about, place.sender, place.latitude, place.longitude, now, ALERT_STALE)
         send(Item("$uid.${now.toEpochMilli()}", about, place.sender, mapSafe(xml), keep = true, alertUid = uid))
         alerts[uid] = Raised(place, now)
