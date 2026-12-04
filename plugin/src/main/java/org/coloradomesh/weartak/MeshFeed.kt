@@ -274,6 +274,9 @@ class MeshFeed(
         log("MECP from $name $where: ${Mecp.describe(message)}")
         val now = clock()
         val id = picture.mecpSenderId(sender)
+        // The identities this sender's cancels reach: their own, and their name's when they're the
+        // only contact with it (a beacon they posted on a channel).
+        val ids = picture.mecpSenderIds(sender)
         val beaconOff = BEACON_OFF in message.codes
         if (beaconOff || FORGET in message.codes) {
             if (!verified) {
@@ -284,8 +287,8 @@ class MeshFeed(
                 return
             }
             if (beaconOff) {
-                picture.endBeacon(sender, where, message, now.epochSecond, sentAt)?.let { sendMecpMarker(it.uid) }
-                for ((uid, raised) in alerts.entries.toList()) if (raised.place.senderId == id) cancelAlert(uid)
+                for (ended in picture.endBeacon(sender, where, message, now.epochSecond, sentAt)) sendMecpMarker(ended.uid)
+                for ((uid, raised) in alerts.entries.toList()) if (raised.place.senderId in ids) cancelAlert(uid)
             } else {
                 // An expired marker isn't their last message any more: purge before choosing.
                 removeGoneMecpMarkers()
@@ -296,14 +299,14 @@ class MeshFeed(
                 } else {
                     // The picture forgot its markers (the link reset) but the alert is still up:
                     // "disregard my last message" cancels the sender's latest alert.
-                    alerts.entries.lastOrNull { it.value.place.senderId == id }?.let { cancelAlert(it.key) }
+                    alerts.entries.lastOrNull { it.value.place.senderId in ids }?.let { cancelAlert(it.key) }
                 }
             }
             return
         }
-        if (picture.isLateBeacon(sender, message, sentAt)) {
+        if (picture.isLateBeacon(sender, message, sentAt, now.epochSecond)) {
             // A copy of a beacon sent before the sender's "I am OK": it must not bring it back.
-            log("MECP: a beacon from \"$name\" $where was sent before their cancel; ignored")
+            log("MECP: a beacon from \"$name\" $where was sent before their cancel or their latest beacon; ignored")
             return
         }
         val place = picture.putMecp(sender, where, message, now.epochSecond, sentAt)

@@ -444,4 +444,16 @@ class MeshFeedTest {
         mecp.onDirectMessage(DirectMessage(alice, "MECP/0/B01 39.95,-105.15", t + 200))
         assertTrue(sent.any { it.senderUid.startsWith("MECP-B-") })
     }
+
+    @Test
+    fun aDirectOkCancelsAMaydayAliceFirstPostedOnAChannel() {
+        val mecp = mecpFeed(alarm = true)
+        // Posted on a channel: kept under the name, since a channel shows no key.
+        mecp.onChannelMessage(ChannelMessage(1, "Alice: MECP/0/M01 39.95,-105.15", mecpNow.epochSecond))
+        val alert = sent.single { it.xml.contains("type=\"b-a-o-tbl\"") }
+        sent.clear()
+        // Alice, the only contact with that name, says she's OK by DM.
+        mecp.onDirectMessage(DirectMessage(key(7).take(12), "MECP/0/B03", mecpNow.epochSecond + 60))
+        assertEquals(alert.alertUid, sent.single { it.xml.contains("type=\"b-a-o-can\"") }.cancels)
+    }
 }
