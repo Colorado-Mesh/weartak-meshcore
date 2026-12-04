@@ -472,4 +472,18 @@ class MeshFeedTest {
         mecp.onDirectMessage(DirectMessage(alice, "MECP/0/B03", t + 30))
         assertEquals(1, sent.count { it.xml.contains("type=\"b-a-o-can\"") })
     }
+
+    @Test
+    fun aRepeatingMaydayBeaconsAlertFollowsTheNewestCopy() {
+        val mecp = mecpFeed(alarm = true)
+        val alice = key(7).take(12)
+        val t = mecpNow.epochSecond
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/B01 39.95,-105.15", t))
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/B01 39.96,-105.16", t + 60))
+        assertEquals(1, sent.count { it.xml.contains("type=\"b-a-o-tbl\"") })
+        sent.clear()
+        // An "I am OK" sent between the two copies doesn't clear the newer beacon's alert.
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/B03", t + 30))
+        assertTrue(sent.none { it.xml.contains("type=\"b-a-o-can\"") })
+    }
 }
