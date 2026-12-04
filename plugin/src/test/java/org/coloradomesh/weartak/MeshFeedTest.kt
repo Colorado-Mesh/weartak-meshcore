@@ -407,4 +407,41 @@ class MeshFeedTest {
         assertEquals("<contact callsign=\"MeshCore\"/>", MeshFeed.mapSafe("<contact callsign=\"\uD83D\uDD25\uD83D\uDD25\"/>"))
         assertEquals("<__chat senderCallsign=\"\uD83D\uDD25\"/>", MeshFeed.mapSafe("<__chat senderCallsign=\"\uD83D\uDD25\"/>"))
     }
+
+    @Test
+    fun twoContactsCalledAliceCancelOnlyTheirOwnMayday() {
+        val mecp = mecpFeed(alarm = true)
+        // A key that differs within the 12 hex digits a direct message carries.
+        val otherKey = "b".repeat(64)
+        mecp.onContact(Contact(publicKeyHex = otherKey, type = Contact.TYPE_COMPANION, name = "Alice", lastAdvert = now.epochSecond - 60, latitude = 40.0, longitude = -105.2))
+        val first = key(7).take(12)
+        val second = otherKey.take(12)
+        mecp.onDirectMessage(DirectMessage(first, "MECP/0/M01 39.95,-105.15", mecpNow.epochSecond))
+        mecp.onDirectMessage(DirectMessage(second, "MECP/0/M01 40.05,-105.25", mecpNow.epochSecond))
+        val alerts = sent.filter { it.xml.contains("type=\"b-a-o-tbl\"") }
+        assertEquals(2, alerts.size)
+        // Each alert is about its own sender's node.
+        assertEquals(setOf("MESHCORE-${key(7).take(16)}", "MESHCORE-${otherKey.take(16)}"), alerts.map { it.senderUid }.toSet())
+        sent.clear()
+        // The second Alice is OK: only her alert is cancelled.
+        mecp.onDirectMessage(DirectMessage(second, "MECP/0/B03", mecpNow.epochSecond + 60))
+        val cancel = sent.single { it.xml.contains("type=\"b-a-o-can\"") }
+        assertEquals(alerts.single { it.senderUid.endsWith(otherKey.take(16)) }.alertUid, cancel.cancels)
+    }
+
+    @Test
+    fun aLateBeaconFromBeforeTheCancelStaysCancelled() {
+        val mecp = mecpFeed(alarm = true)
+        val alice = key(7).take(12)
+        val t = mecpNow.epochSecond
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/B01 39.95,-105.15", t))
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/B03", t + 100))
+        sent.clear()
+        // A copy of the beacon sent before the cancel, heard after it: no marker, no alert.
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/B01 39.95,-105.15", t + 50))
+        assertTrue(sent.none { it.senderUid.startsWith("MECP-") || it.xml.contains("b-a-o-tbl") })
+        // A new beacon sent after the cancel is shown.
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/B01 39.95,-105.15", t + 200))
+        assertTrue(sent.any { it.senderUid.startsWith("MECP-B-") })
+    }
 }
