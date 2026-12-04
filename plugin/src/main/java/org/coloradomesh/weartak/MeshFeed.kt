@@ -288,7 +288,7 @@ class MeshFeed(
             }
             if (beaconOff) {
                 for (ended in picture.endBeacon(sender, where, message, now.epochSecond, sentAt)) sendMecpMarker(ended.uid)
-                for ((uid, raised) in alerts.entries.toList()) if (raised.place.senderId in ids) cancelAlert(uid)
+                for ((uid, raised) in alerts.entries.toList()) if (reaches(raised, ids, sentAt, now)) cancelAlert(uid)
             } else {
                 // An expired marker isn't their last message any more: purge before choosing.
                 removeGoneMecpMarkers()
@@ -299,7 +299,7 @@ class MeshFeed(
                 } else {
                     // The picture forgot its markers (the link reset) but the alert is still up:
                     // "disregard my last message" cancels the sender's latest alert.
-                    alerts.entries.lastOrNull { it.value.place.senderId in ids }?.let { cancelAlert(it.key) }
+                    alerts.entries.lastOrNull { reaches(it.value, ids, sentAt, now) }?.let { cancelAlert(it.key) }
                 }
             }
             return
@@ -319,7 +319,10 @@ class MeshFeed(
         // A MAYDAY without a position has no marker, but still raises the alert: at the sender's
         // advertised position when a direct message shows who they are.
         val alertPlace = place ?: advertised?.let { (lat, lon) ->
-            MeshPicture.MecpPlace("${MECP_PREFIX}NOPOS-${digest("$id|${message.raw}")}", name, lat, lon, id, sender.publicKeyHex)
+            MeshPicture.MecpPlace(
+                "${MECP_PREFIX}NOPOS-${digest("$id|${message.raw}")}", name, lat, lon, id, sender.publicKeyHex,
+                sentAt = sentAt, ahead = picture.isMecpTimeAhead(sentAt, now.epochSecond),
+            )
         }
         if (alertPlace != null) {
             raiseAlert(alertPlace)
@@ -327,6 +330,14 @@ class MeshFeed(
             log("MECP: the MAYDAY from \"$name\" $where has no position to put WearTAK's alert at; it shows in the chat only")
         }
     }
+
+    /**
+     * Whether a cancel from the identities [ids], sent at [sentAt], reaches [raised]: it's from
+     * that sender, and not older than the MAYDAY the alert was raised for, so an "I am OK" heard
+     * late doesn't clear a newer MAYDAY's alert.
+     */
+    private fun reaches(raised: Raised, ids: Set<String>, sentAt: Long, now: Instant) =
+        raised.place.senderId in ids && picture.mecpCancelReaches(raised.place, sentAt, now.epochSecond)
 
     private fun digest(text: String): String =
         java.security.MessageDigest.getInstance("SHA-256").digest(text.toByteArray())

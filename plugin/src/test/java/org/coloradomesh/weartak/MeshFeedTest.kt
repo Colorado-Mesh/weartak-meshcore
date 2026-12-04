@@ -456,4 +456,20 @@ class MeshFeedTest {
         mecp.onDirectMessage(DirectMessage(key(7).take(12), "MECP/0/B03", mecpNow.epochSecond + 60))
         assertEquals(alert.alertUid, sent.single { it.xml.contains("type=\"b-a-o-can\"") }.cancels)
     }
+
+    @Test
+    fun anOlderOkHeardLateLeavesANewerMaydaysAlert() {
+        val mecp = mecpFeed(alarm = true)
+        val alice = key(7).take(12)
+        val t = mecpNow.epochSecond
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/M01 39.95,-105.15", t + 20))
+        assertEquals(1, sent.count { it.xml.contains("type=\"b-a-o-tbl\"") })
+        sent.clear()
+        // An "I am OK" sent at +10 arrives after the MAYDAY sent at +20.
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/B03", t + 10))
+        assertTrue(sent.none { it.xml.contains("type=\"b-a-o-can\"") })
+        // A current one cancels it.
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/B03", t + 30))
+        assertEquals(1, sent.count { it.xml.contains("type=\"b-a-o-can\"") })
+    }
 }
