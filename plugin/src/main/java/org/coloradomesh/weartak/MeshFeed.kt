@@ -40,7 +40,8 @@ import java.time.format.DateTimeFormatter
  * MECP (emergency) messages are handled as the bridge handles them, through the same
  * MeshPicture: shown decoded in the chat, with the code line below; a message with a position
  * becomes a marker, always on the map and outside [MAX_MARKERS]; a beacon (B01) is one marker per
- * sender, ended by B03; D04 takes the sender's latest marker off the map. A cancel (B03, D04)
+ * sender, ended by B03; D04 takes off the map the sender's latest message sent before it, by
+ * their clock, so a D04 heard late never clears a newer emergency. A cancel (B03, D04)
  * is acted on only from a direct message: a channel shows only a name, which anyone can use, so
  * a cancel there just adds a note to the marker. With [alarm] on, a real MAYDAY (severity 0, not
  * a drill) also raises WearTAK's emergency alert, cancelled by the sender's B03 or D04.
@@ -290,17 +291,7 @@ class MeshFeed(
                 for (ended in picture.endBeacon(sender, where, message, now.epochSecond, sentAt)) sendMecpMarker(ended.uid)
                 for ((uid, raised) in alerts.entries.toList()) if (reaches(raised, ids, sentAt, now)) cancelAlert(uid)
             } else {
-                // An expired marker isn't their last message any more: purge before choosing.
-                removeGoneMecpMarkers()
-                val place = picture.forgetLatestMecp(sender)
-                if (place != null) {
-                    cancelAlert(alertUid(place))
-                    removeGoneMecpMarkers()
-                } else {
-                    // The picture forgot its markers (the link reset) but the alert is still up:
-                    // "disregard my last message" cancels the sender's latest alert.
-                    alerts.entries.lastOrNull { reaches(it.value, ids, sentAt, now) }?.let { cancelAlert(it.key) }
-                }
+                retract(sender, message, ids, sentAt, now)
             }
             return
         }
@@ -328,6 +319,35 @@ class MeshFeed(
             raiseAlert(alertPlace)
         } else {
             log("MECP: the MAYDAY from \"$name\" $where has no position to put WearTAK's alert at; it shows in the chat only")
+        }
+    }
+
+    /**
+     * "Ignore previous, sent in error" (D04) from [sender], sent at [sentAt]: retracts their latest
+     * message sent before it, by their clock. That is a marker ([MeshPicture.latestMecpReached]),
+     * or an alert with no marker: a MAYDAY with no position, or one whose marker the picture
+     * forgot when the link reset. The later sent of the two goes, with its alert; a message sent
+     * after the D04, or that it can't be ordered against, stays. A copy of a D04 already heard
+     * changes nothing.
+     */
+    private fun retract(sender: MeshPicture.MecpSender, message: Mecp.Message, ids: Set<String>, sentAt: Long, now: Instant) {
+        if (!picture.isFirstHearing(sender, message, sentAt)) return
+        // An expired marker isn't their last message any more: purge before choosing.
+        removeGoneMecpMarkers()
+        val marker = picture.latestMecpReached(sender, sentAt, now.epochSecond)
+        val onMap = picture.markers(now.epochSecond).mapTo(HashSet()) { it.uid }
+        // The later raised wins a tie: maxBy keeps the first of equals, so search from the last.
+        val bare = alerts.entries.toList().asReversed()
+            .filter { it.value.place.uid !in onMap && reaches(it.value, ids, sentAt, now) }
+            .maxByOrNull { it.value.place.sentAt }
+        if (marker != null && (bare == null || marker.sentAt >= bare.value.place.sentAt)) {
+            // Null only if the marker changed since it was chosen; then the newer message stays.
+            if (picture.forgetMecp(marker) != null) {
+                cancelAlert(alertUid(marker))
+                removeGoneMecpMarkers()
+            }
+        } else if (bare != null) {
+            cancelAlert(bare.key)
         }
     }
 
