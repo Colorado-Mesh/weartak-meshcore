@@ -386,9 +386,10 @@ class MeshFeed(
         val now = clock()
         val earlier = alerts[uid]
         if (earlier != null && Duration.between(earlier.at, now) < ALERT_STALE) {
-            // A beacon that repeats keeps one alert; its place follows the newest copy, so a later
-            // cancel is checked against the newest beacon.
-            alerts[uid] = Raised(place, earlier.at)
+            // A beacon that repeats keeps one alert; its place follows the newest copy by the
+            // sender's clock, so a later cancel is checked against the newest beacon. A late,
+            // older copy doesn't move it back.
+            alerts[uid] = Raised(newest(earlier.place, place, now.epochSecond), earlier.at)
             return
         }
         alerts.remove(uid)
@@ -400,6 +401,18 @@ class MeshFeed(
         alerts[uid] = Raised(place, now)
         while (alerts.size > MAX_ALERTS) alerts.remove(alerts.keys.first())
         log("MECP: raised WearTAK's emergency alert for the MAYDAY from ${place.sender}")
+    }
+
+    /**
+     * Of two copies of one MAYDAY, the one sent later by the sender's clock: [copy] when a cancel
+     * sent at its time would reach [stored] (so it was sent at or after it). When the times can't
+     * be compared (one far ahead of this clock and the other not, more than ten minutes apart),
+     * the one far ahead, which fewer cancels can reach, so a cancel can't end the newer by mistake.
+     */
+    private fun newest(stored: MeshPicture.MecpPlace, copy: MeshPicture.MecpPlace, nowSeconds: Long): MeshPicture.MecpPlace = when {
+        picture.mecpCancelReaches(stored, copy.sentAt, nowSeconds) -> copy
+        copy.ahead && !stored.ahead -> copy
+        else -> stored
     }
 
     private fun cancelAlert(uid: String) {

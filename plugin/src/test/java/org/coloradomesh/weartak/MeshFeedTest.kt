@@ -270,6 +270,21 @@ class MeshFeedTest {
     }
 
     @Test
+    fun aLateOlderCopyOfAMaydayDoesNotLetAD04RetractIt() {
+        val mecp = mecpFeed(alarm = true)
+        val alice = key(7).take(12)
+        // A routine marker at t0; a MAYDAY with no position at t120; the same MAYDAY's copy from t60, heard late.
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/2/C08 48.6520,20.1305", now.epochSecond))
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/M01", now.epochSecond + 120))
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/M01", now.epochSecond + 60))
+        sent.clear()
+        // A D04 sent at t90 retracts the routine marker, not the MAYDAY sent at t120.
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/D04", now.epochSecond + 90))
+        assertTrue(sent.none { it.xml.contains("type=\"b-a-o-can\"") })
+        assertEquals(1, sent.count { it.xml.contains("type=\"t-x-d-d\"") })
+    }
+
+    @Test
     fun aRepeatedD04RetractsOnlyOnce() {
         val mecp = mecpFeed(alarm = true)
         val alice = key(7).take(12)
