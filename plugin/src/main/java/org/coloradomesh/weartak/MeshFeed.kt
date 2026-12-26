@@ -343,7 +343,10 @@ class MeshFeed(
         if (marker != null && (bare == null || marker.sentAt >= bare.value.place.sentAt)) {
             // Null only if the marker changed since it was chosen; then the newer message stays.
             if (picture.forgetMecp(marker) != null) {
-                cancelAlert(alertUid(marker))
+                // The alert may follow a newer copy than the marker did: it goes only if the D04
+                // reaches that copy too.
+                val uid = alertUid(marker)
+                alerts[uid]?.let { raised -> if (reaches(raised, ids, sentAt, now)) cancelAlert(uid) }
                 removeGoneMecpMarkers()
             }
         } else if (bare != null) {
@@ -408,6 +411,8 @@ class MeshFeed(
      * sent at its time would reach [stored] (so it was sent at or after it). When the times can't
      * be compared (one far ahead of this clock and the other not, more than ten minutes apart),
      * the one far ahead, which fewer cancels can reach, so a cancel can't end the newer by mistake.
+     * The cost: after a sender puts a fast clock right, their "I am OK" may not reach the alert,
+     * which then stays until it expires. A false alarm that lasts is the safer error.
      */
     private fun newest(stored: MeshPicture.MecpPlace, copy: MeshPicture.MecpPlace, nowSeconds: Long): MeshPicture.MecpPlace = when {
         picture.mecpCancelReaches(stored, copy.sentAt, nowSeconds) -> copy

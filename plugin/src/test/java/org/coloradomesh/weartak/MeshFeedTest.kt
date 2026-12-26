@@ -285,6 +285,21 @@ class MeshFeedTest {
     }
 
     @Test
+    fun aD04ThatRetractsAnOlderMarkerCopyLeavesTheNewerAlert() {
+        val mecp = mecpFeed(alarm = true)
+        val alice = key(7).take(12)
+        // A MAYDAY at t120; a late copy of it from t60 moves its marker back, not its alert; a
+        // routine marker at t150.
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/M01 48.6520,20.1305", now.epochSecond + 120))
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/M01 48.6520,20.1305", now.epochSecond + 60))
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/2/C08 48.6600,20.1400", now.epochSecond + 150))
+        sent.clear()
+        // A D04 sent at t90 takes the t60 copy's marker off the map, but the t120 alert stays.
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/D04", now.epochSecond + 90))
+        assertTrue(sent.none { it.xml.contains("type=\"b-a-o-can\"") })
+    }
+
+    @Test
     fun aRepeatedD04RetractsOnlyOnce() {
         val mecp = mecpFeed(alarm = true)
         val alice = key(7).take(12)
