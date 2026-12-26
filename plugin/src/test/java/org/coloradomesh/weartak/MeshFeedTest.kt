@@ -241,6 +241,76 @@ class MeshFeedTest {
         assertTrue(delete.xml.contains("uid=\"$markerUid\""))
     }
 
+    private fun alertUidIn(item: MeshFeed.Item) = Regex("uid=\"([^\"]+)\"").find(item.xml)!!.groupValues[1]
+
+    @Test
+    fun aD04HeardLateDoesNotRetractANewerMayday() {
+        val mecp = mecpFeed(alarm = true)
+        val alice = key(7).take(12)
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/M01 48.6520,20.1305", now.epochSecond + 60))
+        sent.clear()
+        // Sent a minute before the MAYDAY, heard after it.
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/D04", now.epochSecond))
+        assertTrue(sent.none { it.xml.contains("type=\"b-a-o-can\"") || it.xml.contains("type=\"t-x-d-d\"") })
+    }
+
+    @Test
+    fun aD04RetractsTheMessageSentBeforeItNotTheNewerMayday() {
+        val mecp = mecpFeed(alarm = true)
+        val alice = key(7).take(12)
+        // A MAYDAY with no position (an alert, no marker), then a newer one with a position.
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/M01", now.epochSecond))
+        val older = alertUidIn(sent.single { it.xml.contains("type=\"b-a-o-tbl\"") })
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/M01 48.6520,20.1305", now.epochSecond + 120))
+        sent.clear()
+        // A D04 sent between the two retracts the older one.
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/D04", now.epochSecond + 60))
+        assertEquals(listOf(older), sent.filter { it.xml.contains("type=\"b-a-o-can\"") }.map(::alertUidIn))
+        assertTrue(sent.none { it.xml.contains("type=\"t-x-d-d\"") })
+    }
+
+    @Test
+    fun aLateOlderCopyOfAMaydayDoesNotLetAD04RetractIt() {
+        val mecp = mecpFeed(alarm = true)
+        val alice = key(7).take(12)
+        // A routine marker at t0; a MAYDAY with no position at t120; the same MAYDAY's copy from t60, heard late.
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/2/C08 48.6520,20.1305", now.epochSecond))
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/M01", now.epochSecond + 120))
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/M01", now.epochSecond + 60))
+        sent.clear()
+        // A D04 sent at t90 retracts the routine marker, not the MAYDAY sent at t120.
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/D04", now.epochSecond + 90))
+        assertTrue(sent.none { it.xml.contains("type=\"b-a-o-can\"") })
+        assertEquals(1, sent.count { it.xml.contains("type=\"t-x-d-d\"") })
+    }
+
+    @Test
+    fun aD04ThatRetractsAnOlderMarkerCopyLeavesTheNewerAlert() {
+        val mecp = mecpFeed(alarm = true)
+        val alice = key(7).take(12)
+        // A MAYDAY at t120; a late copy of it from t60 moves its marker back, not its alert; a
+        // routine marker at t150.
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/M01 48.6520,20.1305", now.epochSecond + 120))
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/M01 48.6520,20.1305", now.epochSecond + 60))
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/2/C08 48.6600,20.1400", now.epochSecond + 150))
+        sent.clear()
+        // A D04 sent at t90 takes the t60 copy's marker off the map, but the t120 alert stays.
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/D04", now.epochSecond + 90))
+        assertTrue(sent.none { it.xml.contains("type=\"b-a-o-can\"") })
+    }
+
+    @Test
+    fun aRepeatedD04RetractsOnlyOnce() {
+        val mecp = mecpFeed(alarm = true)
+        val alice = key(7).take(12)
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/M01", now.epochSecond))
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/M02", now.epochSecond + 10))
+        sent.clear()
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/D04", now.epochSecond + 60))
+        mecp.onDirectMessage(DirectMessage(alice, "MECP/0/D04", now.epochSecond + 60))
+        assertEquals(1, sent.count { it.xml.contains("type=\"b-a-o-can\"") })
+    }
+
     @Test
     fun mecpMarkersAreAlwaysOnTheMapBesideFiftyNodes() {
         val mecp = mecpFeed(alarm = false)
