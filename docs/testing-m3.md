@@ -40,7 +40,7 @@ Send the log either way. Lines like `WearTAK refused … code N` or `new transpo
 
 ## MECP (emergency messages)
 
-MECP messages are handled as in the bridge, through the same code:
+MECP messages are handled as in the bridge, through the same code, which reads MECP 1.6.0 (meshcore-kotlin #24):
 
 - **In the chat,** a MECP line shows decoded ("🆘 MAYDAY: Injury …"), with the code line below it.
 - **On the map,** a MECP message with a position becomes a spot marker in its severity's colour, with the decoded text in its details. MECP markers always show, beside the 50 nodes.
@@ -48,6 +48,8 @@ MECP messages are handled as in the bridge, through the same code:
 - **A cancel (B03 or D04) is acted on only from a direct message.** A channel shows only a name, which anyone can type, so a cancel there just adds a note to the marker.
 - **Senders are told apart by key where the mesh shows it** (meshcore-kotlin #13). A DM's MECP message is kept under the sender's key, a channel's under the name it carries, and that never changes. Two contacts with the same name keep their own markers and alerts, and a cancel by DM from one doesn't touch the other's. A cancel by DM also reaches what was posted on a channel under the sender's name, but only while they're the only contact with that name, so a beacon on a channel and an "I am OK" by DM from the same person still match.
 - **A late beacon doesn't come back** (meshcore-kotlin #14). A B01 sent before the sender's latest B03, or before the beacon already shown, by the sender's clock, is ignored, so a delayed repeat can't put a cancelled beacon back on the map. Times from a clock more than ten minutes ahead of the watch's are only compared with each other, so a sender's clock set wrong once can't silence their later beacons.
+- **Spacing is read leniently** (MECP 1.6.0). Any run of spaces, a tab or a no-break space between codes or before the text, and a space at the end, no longer stops a message being MECP, so a MAYDAY typed with a stray double or trailing space still counts. A detail already read counts as spaces when checking a head count or ETA, so `@1430,4pax` is 4 people at 14:30. 1.6.0's new codes are named: C09 to C11 (send police, firefighters, an ambulance) and R08 to R10 (police, firefighters, an ambulance coming), 126 in all.
+- **Copies spaced differently** (`M01  help` and `M01 help`, which 1.6.0 reads the same) each get a marker, or, for a MAYDAY by DM with no position, an alert, of their own, and both expire as usual. A beacon, "I am OK" or "sent in error" is never acted on twice for such a copy, as the library keeps those by the message's normalized line.
 - **MAYDAY alarm.** With **MAYDAY alarm: On** on the plugin's radio screen, a real MAYDAY (severity 0, not a drill) also raises WearTAK's emergency alert, and the sender's B03 or D04 by DM cancels it. A MAYDAY by DM with no position still raises the alert, at the sender's advertised position (no marker); one on a channel with no position shows in the chat only, since a channel can't show whose position to use. It's off by default, as in the bridge.
 
 To test, from another radio:
@@ -57,3 +59,6 @@ To test, from another radio:
 3. Send `MECP/0/B03` on a channel under the same name. It isn't acted on: the alert stays, and the marker gets a note saying so.
 4. DM `MECP/0/D04`. The alert is cancelled and the marker leaves the map.
    - Optional: DM `MECP/0/M01` with no position from a radio that advertises one. The alert appears at that radio's advertised position, with no MECP marker. DM `MECP/0/B03` to cancel it.
+5. **Spacing (MECP 1.6.0).** On a channel, send `MECP/0/D01  M01  B01  <lat>,<lon>`, with **two spaces** after `D01`, after `M01` and before the position. A decoded line starting DRILL, naming the beacon, appears, with a grey marker. Then send `MECP/0/D01  M01  B01  <lat2>,<lon2>` a little way off: the same marker **moves** there, and no second marker appears. Only a B01 read as a code gives one moving marker per sender, so this shows every code was read across the double spaces.
+6. **A trailing space.** With **MAYDAY alarm** on, DM `MECP/0/M01 <lat>,<lon> ` with a space at the end (some keyboards add one). It raises the red marker and WearTAK's alert, as in step 2. Before 1.6.0 it wasn't MECP at all. DM `MECP/0/B03` to cancel it.
+7. **New codes and longer names.** Send `MECP/1/C09 #hut-3` and `MECP/1/R08 C08 #hut-3`. The chat shows "Send police · incident #hut-3" and "Police coming · Rendezvous at · incident #hut-3". Note how the longer lines wrap on the watch.
